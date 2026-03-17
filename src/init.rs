@@ -63,6 +63,14 @@ pub enum PatchResult {
     Skipped,        // --no-patch flag used
 }
 
+/// Installation scope
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scope {
+    Global,  // ~/.claude/
+    Project, // ./.claude/settings.json (committable)
+    Local,   // ./.claude/settings.local.json (gitignored)
+}
+
 // Legacy full instructions for backward compatibility (--claude-md mode)
 const RTK_INSTRUCTIONS: &str = r##"<!-- rtk-instructions v2 -->
 # RTK (Rust Token Killer) - Token-Optimized Commands
@@ -179,7 +187,9 @@ rtk gain --history      # View command history with savings
 rtk discover            # Analyze Claude Code sessions for missed RTK usage
 rtk proxy <cmd>         # Run command without filtering (for debugging)
 rtk init                # Add RTK instructions to CLAUDE.md
-rtk init --global       # Add RTK to ~/.claude/CLAUDE.md
+rtk init --global       # Add RTK to ~/.claude/ (user scope)
+rtk init --project      # Add RTK to ./.claude/ (team-shared, settings.json)
+rtk init --local        # Add RTK to ./.claude/ (personal, settings.local.json)
 ```
 
 ## Token Savings Overview
@@ -201,38 +211,33 @@ Overall average: **60-90% token reduction** on common development operations.
 
 /// Main entry point for `rtk init`
 pub fn run(
-    global: bool,
-    install_claude: bool,
-    install_opencode: bool,
+    scope: Scope,
     claude_md: bool,
     hook_only: bool,
     patch_mode: PatchMode,
     verbose: u8,
 ) -> Result<()> {
-    if install_opencode && !global {
-        anyhow::bail!("OpenCode plugin is global-only. Use: rtk init -g --opencode");
-    }
-
     // Mode selection
-    match (install_claude, install_opencode, claude_md, hook_only) {
-        (false, true, _, _) => run_opencode_only_mode(verbose),
-        (true, opencode, true, _) => run_claude_md_mode(global, verbose, opencode),
-        (true, opencode, false, true) => run_hook_only_mode(global, patch_mode, verbose, opencode),
-        (true, opencode, false, false) => run_default_mode(global, patch_mode, verbose, opencode),
-        (false, false, _, _) => {
-            anyhow::bail!("at least one of install_claude or install_opencode must be true")
-        }
+    match (claude_md, hook_only) {
+        (true, _) => run_claude_md_mode(scope, verbose),
+        (false, true) => run_hook_only_mode(scope, patch_mode, verbose),
+        (false, false) => run_default_mode(scope, patch_mode, verbose),
     }
 }
 
-/// Prepare hook directory and return paths (hook_dir, hook_path)
-fn prepare_hook_paths() -> Result<(PathBuf, PathBuf)> {
-    let claude_dir = resolve_claude_dir()?;
+/// Prepare hook directory and return paths (hook_dir, hook_path) for a given scope
+fn prepare_hook_paths_scoped(scope: Scope) -> Result<(PathBuf, PathBuf)> {
+    let claude_dir = resolve_dir_for_scope(scope)?;
     let hook_dir = claude_dir.join("hooks");
     fs::create_dir_all(&hook_dir)
         .with_context(|| format!("Failed to create hook directory: {}", hook_dir.display()))?;
     let hook_path = hook_dir.join("rtk-rewrite.sh");
     Ok((hook_dir, hook_path))
+}
+
+/// Prepare hook directory and return paths (hook_dir, hook_path) for global scope
+fn prepare_hook_paths() -> Result<(PathBuf, PathBuf)> {
+    prepare_hook_paths_scoped(Scope::Global)
 }
 
 /// Write hook file if missing or outdated, return true if changed
@@ -414,20 +419,17 @@ fn remove_hook_from_json(root: &mut serde_json::Value) -> bool {
     pre_tool_use_array.len() < original_len
 }
 
-/// Remove RTK hook from settings.json file
+/// Remove RTK hook from a settings file at the given path
 /// Backs up before modification, returns true if hook was found and removed
-fn remove_hook_from_settings(verbose: u8) -> Result<bool> {
-    let claude_dir = resolve_claude_dir()?;
-    let settings_path = claude_dir.join("settings.json");
-
+fn remove_hook_from_settings_at(settings_path: &Path, verbose: u8) -> Result<bool> {
     if !settings_path.exists() {
         if verbose > 0 {
-            eprintln!("settings.json not found, nothing to remove");
+            eprintln!("{} not found, nothing to remove", settings_path.display());
         }
         return Ok(false);
     }
 
-    let content = fs::read_to_string(&settings_path)
+    let content = fs::read_to_string(settings_path)
         .with_context(|| format!("Failed to read {}", settings_path.display()))?;
 
     if content.trim().is_empty() {
@@ -442,29 +444,32 @@ fn remove_hook_from_settings(verbose: u8) -> Result<bool> {
     if removed {
         // Backup original
         let backup_path = settings_path.with_extension("json.bak");
-        fs::copy(&settings_path, &backup_path)
+        fs::copy(settings_path, &backup_path)
             .with_context(|| format!("Failed to backup to {}", backup_path.display()))?;
 
         // Atomic write
         let serialized =
-            serde_json::to_string_pretty(&root).context("Failed to serialize settings.json")?;
-        atomic_write(&settings_path, &serialized)?;
+            serde_json::to_string_pretty(&root).context("Failed to serialize settings")?;
+        atomic_write(settings_path, &serialized)?;
 
         if verbose > 0 {
-            eprintln!("Removed RTK hook from settings.json");
+            eprintln!("Removed RTK hook from {}", settings_path.display());
         }
     }
 
     Ok(removed)
 }
 
-/// Full uninstall: remove hook, RTK.md, @RTK.md reference, settings.json entry
-pub fn uninstall(global: bool, verbose: u8) -> Result<()> {
-    if !global {
-        anyhow::bail!("Uninstall only works with --global flag. For local projects, manually remove RTK from CLAUDE.md");
-    }
-
+/// Remove RTK hook from global settings.json (backward-compatible wrapper)
+fn remove_hook_from_settings(verbose: u8) -> Result<bool> {
     let claude_dir = resolve_claude_dir()?;
+    let settings_path = claude_dir.join("settings.json");
+    remove_hook_from_settings_at(&settings_path, verbose)
+}
+
+/// Full uninstall: remove hook, RTK.md, @RTK.md reference, settings entry
+pub fn uninstall(scope: Scope, verbose: u8) -> Result<()> {
+    let claude_dir = resolve_dir_for_scope(scope)?;
     let mut removed = Vec::new();
 
     // 1. Remove hook file
@@ -489,7 +494,11 @@ pub fn uninstall(global: bool, verbose: u8) -> Result<()> {
     }
 
     // 3. Remove @RTK.md reference from CLAUDE.md
-    let claude_md_path = claude_dir.join("CLAUDE.md");
+    let claude_md_path = if scope == Scope::Global {
+        claude_dir.join("CLAUDE.md")
+    } else {
+        PathBuf::from("CLAUDE.md")
+    };
     if claude_md_path.exists() {
         let content = fs::read_to_string(&claude_md_path)
             .with_context(|| format!("Failed to read CLAUDE.md: {}", claude_md_path.display()))?;
@@ -511,9 +520,13 @@ pub fn uninstall(global: bool, verbose: u8) -> Result<()> {
         }
     }
 
-    // 4. Remove hook entry from settings.json
-    if remove_hook_from_settings(verbose)? {
-        removed.push("settings.json: removed RTK hook entry".to_string());
+    // 4. Remove hook entry from settings file
+    let settings_path = claude_dir.join(settings_filename(scope));
+    if remove_hook_from_settings_at(&settings_path, verbose)? {
+        removed.push(format!(
+            "{}: removed RTK hook entry",
+            settings_filename(scope)
+        ));
     }
 
     // 5. Remove OpenCode plugin
@@ -523,10 +536,18 @@ pub fn uninstall(global: bool, verbose: u8) -> Result<()> {
     }
 
     // Report results
+    let scope_label = match scope {
+        Scope::Global => "global",
+        Scope::Project => "project",
+        Scope::Local => "local",
+    };
     if removed.is_empty() {
-        println!("RTK was not installed (nothing to remove)");
+        println!(
+            "RTK was not installed ({} scope, nothing to remove)",
+            scope_label
+        );
     } else {
-        println!("RTK uninstalled:");
+        println!("RTK uninstalled ({}):", scope_label);
         for item in removed {
             println!("  - {}", item);
         }
@@ -536,21 +557,22 @@ pub fn uninstall(global: bool, verbose: u8) -> Result<()> {
     Ok(())
 }
 
-/// Orchestrator: patch settings.json with RTK hook
+/// Orchestrator: patch settings file with RTK hook (scope-aware)
 /// Handles reading, checking, prompting, merging, backing up, and atomic writing
-fn patch_settings_json(
+fn patch_settings_json_scoped(
     hook_path: &Path,
+    scope: Scope,
     mode: PatchMode,
     verbose: u8,
-    include_opencode: bool,
 ) -> Result<PatchResult> {
-    let claude_dir = resolve_claude_dir()?;
-    let settings_path = claude_dir.join("settings.json");
+    let claude_dir = resolve_dir_for_scope(scope)?;
+    let filename = settings_filename(scope);
+    let settings_path = claude_dir.join(filename);
     let hook_command = hook_path
         .to_str()
         .context("Hook path contains invalid UTF-8")?;
 
-    // Read or create settings.json
+    // Read or create settings file
     let mut root = if settings_path.exists() {
         let content = fs::read_to_string(&settings_path)
             .with_context(|| format!("Failed to read {}", settings_path.display()))?;
@@ -568,7 +590,7 @@ fn patch_settings_json(
     // Check idempotency
     if hook_already_present(&root, hook_command) {
         if verbose > 0 {
-            eprintln!("settings.json: hook already present");
+            eprintln!("{}: hook already present", filename);
         }
         return Ok(PatchResult::AlreadyPresent);
     }
@@ -576,12 +598,12 @@ fn patch_settings_json(
     // Handle mode
     match mode {
         PatchMode::Skip => {
-            print_manual_instructions(hook_path, include_opencode);
+            print_manual_instructions(hook_path, false);
             return Ok(PatchResult::Skipped);
         }
         PatchMode::Ask => {
             if !prompt_user_consent(&settings_path)? {
-                print_manual_instructions(hook_path, include_opencode);
+                print_manual_instructions(hook_path, false);
                 return Ok(PatchResult::Declined);
             }
         }
@@ -595,7 +617,12 @@ fn patch_settings_json(
 
     // Backup original
     if settings_path.exists() {
-        let backup_path = settings_path.with_extension("json.bak");
+        let backup_ext = if scope == Scope::Local {
+            "local.json.bak"
+        } else {
+            "json.bak"
+        };
+        let backup_path = settings_path.with_extension(backup_ext);
         fs::copy(&settings_path, &backup_path)
             .with_context(|| format!("Failed to backup to {}", backup_path.display()))?;
         if verbose > 0 {
@@ -604,24 +631,27 @@ fn patch_settings_json(
     }
 
     // Atomic write
-    let serialized =
-        serde_json::to_string_pretty(&root).context("Failed to serialize settings.json")?;
+    let serialized = serde_json::to_string_pretty(&root).context("Failed to serialize settings")?;
     atomic_write(&settings_path, &serialized)?;
 
-    println!("\n  settings.json: hook added");
-    if settings_path.with_extension("json.bak").exists() {
-        println!(
-            "  Backup: {}",
-            settings_path.with_extension("json.bak").display()
-        );
-    }
-    if include_opencode {
-        println!("  Restart Claude Code and OpenCode. Test with: git status");
+    println!("\n  {}: hook added", filename);
+    let backup_ext = if scope == Scope::Local {
+        "local.json.bak"
     } else {
-        println!("  Restart Claude Code. Test with: git status");
+        "json.bak"
+    };
+    let backup_path = settings_path.with_extension(backup_ext);
+    if backup_path.exists() {
+        println!("  Backup: {}", backup_path.display());
     }
+    println!("  Restart Claude Code. Test with: git status");
 
     Ok(PatchResult::Patched)
+}
+
+/// Orchestrator: patch settings.json with RTK hook (global scope)
+fn patch_settings_json(hook_path: &Path, mode: PatchMode, verbose: u8) -> Result<PatchResult> {
+    patch_settings_json_scoped(hook_path, Scope::Global, mode, verbose)
 }
 
 /// Clean up consecutive blank lines (collapse 3+ to 2)
@@ -716,98 +746,125 @@ fn hook_already_present(root: &serde_json::Value, hook_command: &str) -> bool {
 
 /// Default mode: hook + slim RTK.md + @RTK.md reference
 #[cfg(not(unix))]
-fn run_default_mode(
-    _global: bool,
-    _patch_mode: PatchMode,
-    _verbose: u8,
-    _install_opencode: bool,
-) -> Result<()> {
+fn run_default_mode(_scope: Scope, _patch_mode: PatchMode, _verbose: u8) -> Result<()> {
     eprintln!("⚠️  Hook-based mode requires Unix (macOS/Linux).");
     eprintln!("    Windows: use --claude-md mode for full injection.");
     eprintln!("    Falling back to --claude-md mode.");
-    run_claude_md_mode(_global, _verbose, _install_opencode)
+    run_claude_md_mode(_scope, _verbose)
 }
 
 #[cfg(unix)]
-fn run_default_mode(
-    global: bool,
-    patch_mode: PatchMode,
-    verbose: u8,
-    install_opencode: bool,
-) -> Result<()> {
-    if !global {
-        // Local init: inject CLAUDE.md + generate project-local filters template
-        run_claude_md_mode(false, verbose, install_opencode)?;
-        generate_project_filters_template(verbose)?;
-        return Ok(());
-    }
+fn run_default_mode(scope: Scope, patch_mode: PatchMode, verbose: u8) -> Result<()> {
+    match scope {
+        Scope::Global => {
+            let claude_dir = resolve_claude_dir()?;
+            let rtk_md_path = claude_dir.join("RTK.md");
+            let claude_md_path = claude_dir.join("CLAUDE.md");
 
-    let claude_dir = resolve_claude_dir()?;
-    let rtk_md_path = claude_dir.join("RTK.md");
-    let claude_md_path = claude_dir.join("CLAUDE.md");
+            // 1. Prepare hook directory and install hook
+            let (_hook_dir, hook_path) = prepare_hook_paths()?;
+            let hook_changed = ensure_hook_installed(&hook_path, verbose)?;
 
-    // 1. Prepare hook directory and install hook
-    let (_hook_dir, hook_path) = prepare_hook_paths()?;
-    let hook_changed = ensure_hook_installed(&hook_path, verbose)?;
+            // 2. Write RTK.md
+            write_if_changed(&rtk_md_path, RTK_SLIM, "RTK.md", verbose)?;
 
-    // 2. Write RTK.md
-    write_if_changed(&rtk_md_path, RTK_SLIM, "RTK.md", verbose)?;
+            // 3. Patch CLAUDE.md (add @RTK.md, migrate if needed)
+            let migrated = patch_claude_md(&claude_md_path, verbose)?;
 
-    let opencode_plugin_path = if install_opencode {
-        let path = prepare_opencode_plugin_path()?;
-        ensure_opencode_plugin_installed(&path, verbose)?;
-        Some(path)
-    } else {
-        None
-    };
-
-    // 3. Patch CLAUDE.md (add @RTK.md, migrate if needed)
-    let migrated = patch_claude_md(&claude_md_path, verbose)?;
-
-    // 4. Print success message
-    let hook_status = if hook_changed {
-        "installed/updated"
-    } else {
-        "already up to date"
-    };
-    println!("\nRTK hook {} (global).\n", hook_status);
-    println!("  Hook:      {}", hook_path.display());
-    println!("  RTK.md:    {} (10 lines)", rtk_md_path.display());
-    if let Some(path) = &opencode_plugin_path {
-        println!("  OpenCode:  {}", path.display());
-    }
-    println!("  CLAUDE.md: @RTK.md reference added");
-
-    if migrated {
-        println!("\n  ✅ Migrated: removed 137-line RTK block from CLAUDE.md");
-        println!("              replaced with @RTK.md (10 lines)");
-    }
-
-    // 5. Patch settings.json
-    let patch_result = patch_settings_json(&hook_path, patch_mode, verbose, install_opencode)?;
-
-    // Report result
-    match patch_result {
-        PatchResult::Patched => {
-            // Already printed by patch_settings_json
-        }
-        PatchResult::AlreadyPresent => {
-            println!("\n  settings.json: hook already present");
-            if install_opencode {
-                println!("  Restart Claude Code and OpenCode. Test with: git status");
+            // 4. Print success message
+            let hook_status = if hook_changed {
+                "installed/updated"
             } else {
-                println!("  Restart Claude Code. Test with: git status");
+                "already up to date"
+            };
+            println!("\nRTK hook {} (global).\n", hook_status);
+            println!("  Hook:      {}", hook_path.display());
+            println!("  RTK.md:    {} (10 lines)", rtk_md_path.display());
+            println!("  CLAUDE.md: @RTK.md reference added");
+
+            if migrated {
+                println!("\n  Migrated: removed 137-line RTK block from CLAUDE.md");
+                println!("              replaced with @RTK.md (10 lines)");
             }
+
+            // 5. Patch settings.json
+            let patch_result = patch_settings_json_scoped(&hook_path, Scope::Global, patch_mode, verbose)?;
+
+            // Report result
+            match patch_result {
+                PatchResult::Patched => {
+                    // Already printed by patch_settings_json
+                }
+                PatchResult::AlreadyPresent => {
+                    println!("\n  settings.json: hook already present");
+                    println!("  Restart Claude Code. Test with: git status");
+                }
+                PatchResult::Declined | PatchResult::Skipped => {
+                    // Manual instructions already printed by patch_settings_json
+                }
+            }
+
+            // 6. Generate user-global filters template (~/.config/rtk/filters.toml)
+            generate_global_filters_template(verbose)?;
+
+            println!(); // Final newline
         }
-        PatchResult::Declined | PatchResult::Skipped => {
-            // Manual instructions already printed by patch_settings_json
+        Scope::Project | Scope::Local => {
+            let claude_dir = resolve_dir_for_scope(scope)?;
+            fs::create_dir_all(&claude_dir)
+                .with_context(|| format!("Failed to create {}", claude_dir.display()))?;
+
+            let rtk_md_path = claude_dir.join("RTK.md");
+            let claude_md_path = PathBuf::from("CLAUDE.md");
+
+            // 1. Install hook
+            let (_hook_dir, hook_path) = prepare_hook_paths_scoped(scope)?;
+            let hook_changed = ensure_hook_installed(&hook_path, verbose)?;
+
+            // 2. Write RTK.md
+            write_if_changed(&rtk_md_path, RTK_SLIM, "RTK.md", verbose)?;
+
+            // 3. Patch CLAUDE.md (add @RTK.md reference)
+            let migrated = patch_claude_md(&claude_md_path, verbose)?;
+
+            // 4. Print success
+            let scope_label = if scope == Scope::Project {
+                "project"
+            } else {
+                "local"
+            };
+            let hook_status = if hook_changed {
+                "installed/updated"
+            } else {
+                "already up to date"
+            };
+            println!("\nRTK hook {} ({}).\n", hook_status, scope_label);
+            println!("  Hook:      {}", hook_path.display());
+            println!("  RTK.md:    {} (10 lines)", rtk_md_path.display());
+            println!("  CLAUDE.md: @RTK.md reference added");
+
+            if migrated {
+                println!("\n  Migrated: removed old RTK block from CLAUDE.md");
+            }
+
+            // 5. Patch settings
+            let patch_result = patch_settings_json_scoped(&hook_path, scope, patch_mode, verbose)?;
+            match patch_result {
+                PatchResult::Patched => {
+                    // Already printed by patch_settings_json_scoped
+                }
+                PatchResult::AlreadyPresent => {
+                    println!("\n  {}: hook already present", settings_filename(scope));
+                    println!("  Restart Claude Code. Test with: git status");
+                }
+                PatchResult::Declined | PatchResult::Skipped => {
+                    // Manual instructions already printed
+                }
+            }
+
+            println!(); // Final newline
         }
     }
-
-    // 6. Generate user-global filters template (~/.config/rtk/filters.toml)
-    generate_global_filters_template(verbose)?;
-
-    println!(); // Final newline
 
     Ok(())
 }
@@ -863,72 +920,53 @@ fn generate_global_filters_template(verbose: u8) -> Result<()> {
 
 /// Hook-only mode: just the hook, no RTK.md
 #[cfg(not(unix))]
-fn run_hook_only_mode(
-    _global: bool,
-    _patch_mode: PatchMode,
-    _verbose: u8,
-    _install_opencode: bool,
-) -> Result<()> {
+fn run_hook_only_mode(_scope: Scope, _patch_mode: PatchMode, _verbose: u8) -> Result<()> {
     anyhow::bail!("Hook install requires Unix (macOS/Linux). Use WSL or --claude-md mode.")
 }
 
 #[cfg(unix)]
-fn run_hook_only_mode(
-    global: bool,
-    patch_mode: PatchMode,
-    verbose: u8,
-    install_opencode: bool,
-) -> Result<()> {
-    if !global {
-        eprintln!("⚠️  Warning: --hook-only only makes sense with --global");
-        eprintln!("    For local projects, use default mode or --claude-md");
-        return Ok(());
-    }
-
-    // Prepare and install hook
-    let (_hook_dir, hook_path) = prepare_hook_paths()?;
+fn run_hook_only_mode(scope: Scope, patch_mode: PatchMode, verbose: u8) -> Result<()> {
+    // Prepare and install hook (scope-aware)
+    let (_hook_dir, hook_path) = if scope == Scope::Global {
+        prepare_hook_paths()?
+    } else {
+        let claude_dir = resolve_dir_for_scope(scope)?;
+        fs::create_dir_all(&claude_dir)
+            .with_context(|| format!("Failed to create {}", claude_dir.display()))?;
+        prepare_hook_paths_scoped(scope)?
+    };
     let hook_changed = ensure_hook_installed(&hook_path, verbose)?;
 
-    let opencode_plugin_path = if install_opencode {
-        let path = prepare_opencode_plugin_path()?;
-        ensure_opencode_plugin_installed(&path, verbose)?;
-        Some(path)
-    } else {
-        None
+    let scope_label = match scope {
+        Scope::Global => "hook-only mode",
+        Scope::Project => "project, hook-only",
+        Scope::Local => "local, hook-only",
     };
-
     let hook_status = if hook_changed {
         "installed/updated"
     } else {
         "already up to date"
     };
-    println!("\nRTK hook {} (hook-only mode).\n", hook_status);
+    println!("\nRTK hook {} ({}).\n", hook_status, scope_label);
     println!("  Hook: {}", hook_path.display());
-    if let Some(path) = &opencode_plugin_path {
-        println!("  OpenCode: {}", path.display());
-    }
     println!(
         "  Note: No RTK.md created. Claude won't know about meta commands (gain, discover, proxy)."
     );
 
-    // Patch settings.json
-    let patch_result = patch_settings_json(&hook_path, patch_mode, verbose, install_opencode)?;
+    // Patch settings (scope-aware)
+    let patch_result = patch_settings_json_scoped(&hook_path, scope, patch_mode, verbose)?;
 
     // Report result
     match patch_result {
         PatchResult::Patched => {
-            // Already printed by patch_settings_json
+            // Already printed by patch_settings_json_scoped
         }
         PatchResult::AlreadyPresent => {
-            println!("\n  settings.json: hook already present");
-            if install_opencode {
-                println!("  Restart Claude Code and OpenCode. Test with: git status");
-            } else {
-                println!("  Restart Claude Code. Test with: git status");
-            }
+            println!("\n  {}: hook already present", settings_filename(scope));
+            println!("  Restart Claude Code. Test with: git status");
         }
         PatchResult::Declined | PatchResult::Skipped => {
-            // Manual instructions already printed by patch_settings_json
+            // Manual instructions already printed
         }
     }
 
@@ -938,14 +976,14 @@ fn run_hook_only_mode(
 }
 
 /// Legacy mode: full 137-line injection into CLAUDE.md
-fn run_claude_md_mode(global: bool, verbose: u8, install_opencode: bool) -> Result<()> {
-    let path = if global {
+fn run_claude_md_mode(scope: Scope, verbose: u8) -> Result<()> {
+    let path = if scope == Scope::Global {
         resolve_claude_dir()?.join("CLAUDE.md")
     } else {
         PathBuf::from("CLAUDE.md")
     };
 
-    if global {
+    if scope == Scope::Global {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -991,7 +1029,7 @@ fn run_claude_md_mode(global: bool, verbose: u8, install_opencode: bool) -> Resu
                 }
 
                 eprintln!("    Action: Manually remove the incomplete block, then re-run:");
-                if global {
+                if scope == Scope::Global {
                     eprintln!("            rtk init -g --claude-md");
                 } else {
                     eprintln!("            rtk init --claude-md");
@@ -1004,15 +1042,7 @@ fn run_claude_md_mode(global: bool, verbose: u8, install_opencode: bool) -> Resu
         println!("✅ Created {} with rtk instructions", path.display());
     }
 
-    if global {
-        if install_opencode {
-            let opencode_plugin_path = prepare_opencode_plugin_path()?;
-            ensure_opencode_plugin_installed(&opencode_plugin_path, verbose)?;
-            println!(
-                "✅ OpenCode plugin installed: {}",
-                opencode_plugin_path.display()
-            );
-        }
+    if scope == Scope::Global {
         println!("   Claude Code will now use rtk in all sessions");
     } else {
         println!("   Claude Code will use rtk in this project");
@@ -1230,6 +1260,22 @@ fn remove_opencode_plugin(verbose: u8) -> Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+/// Resolve .claude directory based on scope
+fn resolve_dir_for_scope(scope: Scope) -> Result<PathBuf> {
+    match scope {
+        Scope::Global => resolve_claude_dir(),
+        Scope::Project | Scope::Local => Ok(PathBuf::from(".claude")),
+    }
+}
+
+/// Resolve settings file name based on scope
+fn settings_filename(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Global | Scope::Project => "settings.json",
+        Scope::Local => "settings.local.json",
+    }
+}
+
 /// Show current rtk configuration
 pub fn show_config() -> Result<()> {
     let claude_dir = resolve_claude_dir()?;
@@ -1380,9 +1426,15 @@ pub fn show_config() -> Result<()> {
     println!("\nUsage:");
     println!("  rtk init              # Full injection into local CLAUDE.md");
     println!("  rtk init -g           # Hook + RTK.md + @RTK.md + settings.json (recommended)");
+    println!("  rtk init --project    # Hook + RTK.md in ./.claude/ + settings.json (team-shared)");
+    println!(
+        "  rtk init --local      # Hook + RTK.md in ./.claude/ + settings.local.json (personal)"
+    );
     println!("  rtk init -g --auto-patch    # Same as above but no prompt");
     println!("  rtk init -g --no-patch      # Skip settings.json (manual setup)");
     println!("  rtk init -g --uninstall     # Remove all RTK artifacts");
+    println!("  rtk init --project --uninstall  # Remove project-scope RTK artifacts");
+    println!("  rtk init --local --uninstall    # Remove local-scope RTK artifacts");
     println!("  rtk init -g --claude-md     # Legacy: full injection into ~/.claude/CLAUDE.md");
     println!("  rtk init -g --hook-only     # Hook only, no RTK.md");
     println!("  rtk init -g --opencode      # OpenCode plugin only");
@@ -1851,5 +1903,41 @@ More notes
 
         let removed = remove_hook_from_json(&mut json_content);
         assert!(!removed);
+    }
+
+    // Tests for Scope helpers
+    #[test]
+    fn test_resolve_dir_for_scope_project() {
+        let dir = resolve_dir_for_scope(Scope::Project).unwrap();
+        assert_eq!(dir, PathBuf::from(".claude"));
+    }
+
+    #[test]
+    fn test_resolve_dir_for_scope_local() {
+        let dir = resolve_dir_for_scope(Scope::Local).unwrap();
+        assert_eq!(dir, PathBuf::from(".claude"));
+    }
+
+    #[test]
+    fn test_resolve_dir_for_scope_global() {
+        let dir = resolve_dir_for_scope(Scope::Global).unwrap();
+        // Should be ~/.claude/
+        let expected = dirs::home_dir().unwrap().join(".claude");
+        assert_eq!(dir, expected);
+    }
+
+    #[test]
+    fn test_settings_filename_global() {
+        assert_eq!(settings_filename(Scope::Global), "settings.json");
+    }
+
+    #[test]
+    fn test_settings_filename_project() {
+        assert_eq!(settings_filename(Scope::Project), "settings.json");
+    }
+
+    #[test]
+    fn test_settings_filename_local() {
+        assert_eq!(settings_filename(Scope::Local), "settings.local.json");
     }
 }
