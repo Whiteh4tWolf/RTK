@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 use super::constants::{
-    BEFORE_TOOL_KEY, CLAUDE_DIR, GEMINI_HOOK_FILE, HOOKS_JSON, HOOKS_SUBDIR, PRE_TOOL_USE_KEY,
-    REWRITE_HOOK_FILE, SETTINGS_JSON,
+    BEFORE_TOOL_KEY, CLAUDE_DIR, GEMINI_HOOK_FILE, HOOKS_JSON, HOOKS_SUBDIR, KIRO_DIR,
+    PRE_TOOL_USE_KEY, REWRITE_HOOK_FILE, SETTINGS_JSON,
 };
 use super::integrity;
 
@@ -24,6 +24,7 @@ const OPENCODE_PLUGIN: &str = include_str!("../../hooks/opencode/rtk.ts");
 // Embedded slim RTK awareness instructions
 const RTK_SLIM: &str = include_str!("../../hooks/claude/rtk-awareness.md");
 const RTK_SLIM_CODEX: &str = include_str!("../../hooks/codex/rtk-awareness.md");
+const RTK_SLIM_KIRO: &str = include_str!("../../hooks/kiro/rtk-steering.md");
 
 /// Template written by `rtk init` when no filters.toml exists yet.
 const FILTERS_TEMPLATE: &str = r#"# Project-local RTK filters — commit this file with your repo.
@@ -61,6 +62,8 @@ const CLAUDE_MD: &str = "CLAUDE.md";
 const AGENTS_MD: &str = "AGENTS.md";
 const RTK_MD_REF: &str = "@RTK.md";
 const GEMINI_MD: &str = "GEMINI.md";
+const KIRO_STEERING_SUBDIR: &str = "steering";
+const KIRO_STEERING_FILE: &str = "rtk.md";
 
 /// Control flow for settings.json patching
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -222,6 +225,7 @@ pub fn run(
     install_claude: bool,
     install_opencode: bool,
     install_cursor: bool,
+    install_kiro: bool,
     install_windsurf: bool,
     install_cline: bool,
     claude_md: bool,
@@ -271,6 +275,11 @@ pub fn run(
     // Cline-only mode
     if install_cline {
         return run_cline_mode(verbose);
+    }
+
+    // Kiro-only mode
+    if install_kiro {
+        return run_kiro_mode(global, verbose);
     }
 
     // Mode selection (Claude Code / OpenCode)
@@ -530,9 +539,20 @@ fn remove_hook_from_settings(verbose: u8) -> Result<bool> {
 }
 
 /// Full uninstall for Claude, Gemini, Codex, or Cursor artifacts.
-pub fn uninstall(global: bool, gemini: bool, codex: bool, cursor: bool, verbose: u8) -> Result<()> {
+pub fn uninstall(
+    global: bool,
+    gemini: bool,
+    codex: bool,
+    cursor: bool,
+    kiro: bool,
+    verbose: u8,
+) -> Result<()> {
     if codex {
         return uninstall_codex(global, verbose);
+    }
+
+    if kiro {
+        return uninstall_kiro(global, verbose);
     }
 
     if cursor {
@@ -690,6 +710,36 @@ fn uninstall_codex_at(codex_dir: &Path, verbose: u8) -> Result<Vec<String>> {
     }
 
     Ok(removed)
+}
+
+fn uninstall_kiro(global: bool, verbose: u8) -> Result<()> {
+    let steering_path = kiro_steering_path(global)?;
+    let mut removed = Vec::new();
+
+    if steering_path.exists() {
+        fs::remove_file(&steering_path).with_context(|| {
+            format!(
+                "Failed to remove Kiro steering file: {}",
+                steering_path.display()
+            )
+        })?;
+        if verbose > 0 {
+            eprintln!("Removed Kiro steering file: {}", steering_path.display());
+        }
+        removed.push(format!("Steering: {}", steering_path.display()));
+    }
+
+    if removed.is_empty() {
+        println!("RTK was not installed for Kiro CLI (nothing to remove)");
+    } else {
+        println!("RTK uninstalled for Kiro CLI:");
+        for item in removed {
+            println!("  - {}", item);
+        }
+        println!("\nRestart Kiro if it is already running.");
+    }
+
+    Ok(())
 }
 
 /// Orchestrator: patch settings.json with RTK hook
@@ -1184,6 +1234,9 @@ const WINDSURF_RULES: &str = include_str!("../../hooks/windsurf/rules.md");
 /// Embedded Cline RTK rules
 const CLINE_RULES: &str = include_str!("../../hooks/cline/rules.md");
 
+/// Embedded Kiro RTK steering file
+const KIRO_RULES: &str = RTK_SLIM_KIRO;
+
 // ─── Cline / Roo Code support ─────────────────────────────────
 
 fn run_cline_mode(verbose: u8) -> Result<()> {
@@ -1241,6 +1294,27 @@ fn run_windsurf_mode(verbose: u8) -> Result<()> {
     }
     println!("  Cascade will now use rtk commands for token savings.");
     println!("  Restart Windsurf. Test with: git status\n");
+
+    Ok(())
+}
+
+fn run_kiro_mode(global: bool, verbose: u8) -> Result<()> {
+    let steering_path = prepare_kiro_steering_path(global)?;
+    let changed = ensure_kiro_steering_installed(&steering_path, verbose)?;
+
+    println!("\nRTK configured for Kiro CLI.\n");
+    println!("  Steering: {}", steering_path.display());
+    if changed {
+        println!("  Mode:     installed/updated");
+    } else {
+        println!("  Mode:     already up to date");
+    }
+    if global {
+        println!("  Scope:    global (~/.kiro/steering)");
+    } else {
+        println!("  Scope:    workspace (./.kiro/steering)");
+    }
+    println!("  Restart Kiro if it is already running. Test with: git status\n");
 
     Ok(())
 }
@@ -1548,7 +1622,11 @@ fn resolve_claude_dir() -> Result<PathBuf> {
 }
 
 fn resolve_codex_dir() -> Result<PathBuf> {
-    resolve_home_subdir(".codex")
+    resolve_home_subdir(super::constants::CODEX_DIR)
+}
+
+fn resolve_kiro_dir() -> Result<PathBuf> {
+    resolve_home_subdir(KIRO_DIR)
 }
 
 fn resolve_opencode_dir() -> Result<PathBuf> {
@@ -1601,7 +1679,36 @@ fn remove_opencode_plugin(verbose: u8) -> Result<Vec<PathBuf>> {
 // ─── Cursor Agent support ─────────────────────────────────────────────
 
 fn resolve_cursor_dir() -> Result<PathBuf> {
-    resolve_home_subdir(".cursor")
+    resolve_home_subdir(super::constants::CURSOR_DIR)
+}
+
+fn kiro_steering_path(global: bool) -> Result<PathBuf> {
+    if global {
+        Ok(resolve_kiro_dir()?
+            .join(KIRO_STEERING_SUBDIR)
+            .join(KIRO_STEERING_FILE))
+    } else {
+        Ok(PathBuf::from(KIRO_DIR)
+            .join(KIRO_STEERING_SUBDIR)
+            .join(KIRO_STEERING_FILE))
+    }
+}
+
+fn prepare_kiro_steering_path(global: bool) -> Result<PathBuf> {
+    let path = kiro_steering_path(global)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "Failed to create Kiro steering directory: {}",
+                parent.display()
+            )
+        })?;
+    }
+    Ok(path)
+}
+
+fn ensure_kiro_steering_installed(path: &Path, verbose: u8) -> Result<bool> {
+    write_if_changed(path, KIRO_RULES, "Kiro steering", verbose)
 }
 
 /// Install Cursor hooks: hook script + hooks.json
@@ -1817,9 +1924,13 @@ fn remove_cursor_hook_from_json(root: &mut serde_json::Value) -> bool {
 }
 
 /// Show current rtk configuration
-pub fn show_config(codex: bool) -> Result<()> {
+pub fn show_config(codex: bool, kiro: bool) -> Result<()> {
     if codex {
         return show_codex_config();
+    }
+
+    if kiro {
+        return show_kiro_config();
     }
 
     show_claude_config()
@@ -2047,6 +2158,8 @@ fn show_claude_config() -> Result<()> {
     println!("  rtk init -g --hook-only     # Hook only, no RTK.md");
     println!("  rtk init --codex            # Configure local AGENTS.md + RTK.md");
     println!("  rtk init -g --codex         # Configure ~/.codex/AGENTS.md + ~/.codex/RTK.md");
+    println!("  rtk init --agent kiro       # Configure ./.kiro/steering/rtk.md");
+    println!("  rtk init -g --agent kiro    # Configure ~/.kiro/steering/rtk.md");
     println!("  rtk init -g --opencode      # OpenCode plugin only");
     println!("  rtk init -g --agent cursor  # Install Cursor Agent hooks");
 
@@ -2104,6 +2217,34 @@ fn show_codex_config() -> Result<()> {
     println!("  rtk init --codex              # Configure local AGENTS.md + RTK.md");
     println!("  rtk init -g --codex           # Configure ~/.codex/AGENTS.md + ~/.codex/RTK.md");
     println!("  rtk init -g --codex --uninstall  # Remove global Codex RTK artifacts");
+
+    Ok(())
+}
+
+fn show_kiro_config() -> Result<()> {
+    let global_steering = kiro_steering_path(true)?;
+    let local_steering = kiro_steering_path(false)?;
+
+    println!("rtk Configuration (Kiro CLI):\n");
+
+    if global_steering.exists() {
+        println!("[ok] Global steering: {}", global_steering.display());
+    } else {
+        println!("[--] Global steering: not found");
+    }
+
+    if local_steering.exists() {
+        println!("[ok] Local steering: {}", local_steering.display());
+    } else {
+        println!("[--] Local steering: not found");
+    }
+
+    println!("\nUsage:");
+    println!("  rtk init --agent kiro              # Configure ./.kiro/steering/rtk.md");
+    println!("  rtk init -g --agent kiro           # Configure ~/.kiro/steering/rtk.md");
+    println!("  rtk init --agent kiro --show       # Show Kiro configuration");
+    println!("  rtk init --agent kiro --uninstall  # Remove local Kiro steering");
+    println!("  rtk init -g --agent kiro --uninstall  # Remove global Kiro steering");
 
     Ok(())
 }
@@ -2636,6 +2777,7 @@ More notes
             false,
             false,
             false,
+            false,
             true,
             PatchMode::Auto,
             0,
@@ -2650,6 +2792,7 @@ More notes
     #[test]
     fn test_codex_mode_rejects_no_patch() {
         let err = run(
+            false,
             false,
             false,
             false,
@@ -2719,6 +2862,23 @@ More notes
         let content = fs::read_to_string(&agents_md).unwrap();
         assert!(!content.contains("@RTK.md"));
         assert!(content.contains("# Team rules"));
+    }
+
+    #[test]
+    fn test_kiro_steering_install_and_update() {
+        let temp = TempDir::new().unwrap();
+        let steering_path = temp.path().join("rtk.md");
+
+        let changed = ensure_kiro_steering_installed(&steering_path, 0).unwrap();
+        assert!(changed);
+        let content = fs::read_to_string(&steering_path).unwrap();
+        assert_eq!(content, KIRO_RULES);
+
+        fs::write(&steering_path, "old").unwrap();
+        let changed_again = ensure_kiro_steering_installed(&steering_path, 0).unwrap();
+        assert!(changed_again);
+        let updated = fs::read_to_string(&steering_path).unwrap();
+        assert_eq!(updated, KIRO_RULES);
     }
 
     #[test]
