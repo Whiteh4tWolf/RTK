@@ -428,11 +428,14 @@ fn run_log(
         (10, false)
     };
 
-    // Only add --no-merges if user didn't explicitly request merge commits
-    let wants_merges = args
+    // Inject --no-merges unless:
+    //   1. User explicitly passed --merges / --min-parents=2
+    //   2. User explicitly passed --no-merges (avoid duplicate)
+    //   3. Config has [git] no_merges = false (#1113)
+    let has_merge_flag = args
         .iter()
-        .any(|arg| arg == "--merges" || arg == "--min-parents=2");
-    if !wants_merges {
+        .any(|arg| arg == "--merges" || arg == "--min-parents=2" || arg == "--no-merges");
+    if !has_merge_flag && config::git().no_merges {
         cmd.arg("--no-merges");
     }
 
