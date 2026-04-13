@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 use super::constants::{
-    BEFORE_TOOL_KEY, CLAUDE_DIR, GEMINI_HOOK_FILE, HOOKS_JSON, HOOKS_SUBDIR, KIRO_DIR,
+    BEFORE_TOOL_KEY, CLAUDE_DIR, CODEX_DIR, GEMINI_HOOK_FILE, HOOKS_JSON, HOOKS_SUBDIR, KIRO_DIR,
     PRE_TOOL_USE_KEY, REWRITE_HOOK_FILE, SETTINGS_JSON,
 };
 use super::integrity;
@@ -263,6 +263,10 @@ pub fn run(
         anyhow::bail!("Cursor hooks are global-only. Use: rtk init -g --agent cursor");
     }
 
+    if install_kiro {
+        return run_kiro_mode(global, verbose);
+    }
+
     if install_windsurf && !global {
         anyhow::bail!("Windsurf support is global-only. Use: rtk init -g --agent windsurf");
     }
@@ -275,11 +279,6 @@ pub fn run(
     // Cline-only mode
     if install_cline {
         return run_cline_mode(verbose);
-    }
-
-    // Kiro-only mode
-    if install_kiro {
-        return run_kiro_mode(global, verbose);
     }
 
     // Mode selection (Claude Code / OpenCode)
@@ -538,7 +537,7 @@ fn remove_hook_from_settings(verbose: u8) -> Result<bool> {
     Ok(removed)
 }
 
-/// Full uninstall for Claude, Gemini, Codex, or Cursor artifacts.
+/// Full uninstall for Claude, Gemini, Codex, Cursor, or Kiro artifacts.
 pub fn uninstall(
     global: bool,
     gemini: bool,
@@ -693,6 +692,7 @@ fn uninstall_codex(global: bool, verbose: u8) -> Result<()> {
 
 fn uninstall_codex_at(codex_dir: &Path, verbose: u8) -> Result<Vec<String>> {
     let mut removed = Vec::new();
+    let absolute_rtk_md_ref = codex_rtk_md_ref(codex_dir);
 
     let rtk_md_path = codex_dir.join(RTK_MD);
     if rtk_md_path.exists() {
@@ -705,7 +705,11 @@ fn uninstall_codex_at(codex_dir: &Path, verbose: u8) -> Result<Vec<String>> {
     }
 
     let agents_md_path = codex_dir.join(AGENTS_MD);
-    if remove_rtk_reference_from_agents(&agents_md_path, verbose)? {
+    if remove_rtk_reference_from_agents(
+        &agents_md_path,
+        &[RTK_MD_REF, absolute_rtk_md_ref.as_str()],
+        verbose,
+    )? {
         removed.push("AGENTS.md: removed @RTK.md reference".to_string());
     }
 
@@ -730,13 +734,12 @@ fn uninstall_kiro(global: bool, verbose: u8) -> Result<()> {
     }
 
     if removed.is_empty() {
-        println!("RTK was not installed for Kiro CLI (nothing to remove)");
+        println!("RTK Kiro support was not installed (nothing to remove)");
     } else {
         println!("RTK uninstalled for Kiro CLI:");
         for item in removed {
             println!("  - {}", item);
         }
-        println!("\nRestart Kiro if it is already running.");
     }
 
     Ok(())
@@ -1234,9 +1237,6 @@ const WINDSURF_RULES: &str = include_str!("../../hooks/windsurf/rules.md");
 /// Embedded Cline RTK rules
 const CLINE_RULES: &str = include_str!("../../hooks/cline/rules.md");
 
-/// Embedded Kiro RTK steering file
-const KIRO_RULES: &str = RTK_SLIM_KIRO;
-
 // ─── Cline / Roo Code support ─────────────────────────────────
 
 fn run_cline_mode(verbose: u8) -> Result<()> {
@@ -1298,6 +1298,9 @@ fn run_windsurf_mode(verbose: u8) -> Result<()> {
     Ok(())
 }
 
+/// Embedded Kiro RTK steering file
+const KIRO_RULES: &str = RTK_SLIM_KIRO;
+
 fn run_kiro_mode(global: bool, verbose: u8) -> Result<()> {
     let steering_path = prepare_kiro_steering_path(global)?;
     let changed = ensure_kiro_steering_installed(&steering_path, verbose)?;
@@ -1319,6 +1322,86 @@ fn run_kiro_mode(global: bool, verbose: u8) -> Result<()> {
     Ok(())
 }
 
+// ─── Kilo Code support ────────────────────────────────────────
+
+const KILOCODE_RULES: &str = include_str!("../../hooks/kilocode/rules.md");
+
+pub fn run_kilocode_mode(verbose: u8) -> Result<()> {
+    run_kilocode_mode_at(&std::env::current_dir()?, verbose)
+}
+
+fn run_kilocode_mode_at(base_dir: &Path, verbose: u8) -> Result<()> {
+    // Kilo Code reads .kilocode/rules/ from the project root (workspace-scoped)
+    let target_dir = base_dir.join(".kilocode/rules");
+    let rules_path = target_dir.join("rtk-rules.md");
+
+    let existing = fs::read_to_string(&rules_path).unwrap_or_default();
+    if existing.contains("RTK") || existing.contains("rtk") {
+        println!("\nRTK already configured for Kilo Code in this project.\n");
+        println!("  Rules: .kilocode/rules/rtk-rules.md (already present)");
+    } else {
+        fs::create_dir_all(&target_dir).context("Failed to create .kilocode/rules directory")?;
+        let new_content = if existing.trim().is_empty() {
+            KILOCODE_RULES.to_string()
+        } else {
+            format!("{}\n\n{}", existing.trim(), KILOCODE_RULES)
+        };
+        fs::write(&rules_path, &new_content)
+            .context("Failed to write .kilocode/rules/rtk-rules.md")?;
+
+        if verbose > 0 {
+            eprintln!("Wrote .kilocode/rules/rtk-rules.md");
+        }
+
+        println!("\nRTK configured for Kilo Code.\n");
+        println!("  Rules: .kilocode/rules/rtk-rules.md (installed)");
+    }
+    println!("  Kilo Code will now use rtk commands for token savings.");
+    println!("  Test with: git status\n");
+
+    Ok(())
+}
+
+// ─── Google Antigravity support ───────────────────────────────
+
+const ANTIGRAVITY_RULES: &str = include_str!("../../hooks/antigravity/rules.md");
+
+pub fn run_antigravity_mode(verbose: u8) -> Result<()> {
+    run_antigravity_mode_at(&std::env::current_dir()?, verbose)
+}
+
+fn run_antigravity_mode_at(base_dir: &Path, verbose: u8) -> Result<()> {
+    // Antigravity reads .agents/rules/ from the project root (workspace-scoped)
+    let target_dir = base_dir.join(".agents/rules");
+    let rules_path = target_dir.join("antigravity-rtk-rules.md");
+
+    let existing = fs::read_to_string(&rules_path).unwrap_or_default();
+    if existing.contains("RTK") || existing.contains("rtk") {
+        println!("\nRTK already configured for Antigravity in this project.\n");
+        println!("  Rules: .agents/rules/antigravity-rtk-rules.md (already present)");
+    } else {
+        fs::create_dir_all(&target_dir).context("Failed to create .agents/rules directory")?;
+        let new_content = if existing.trim().is_empty() {
+            ANTIGRAVITY_RULES.to_string()
+        } else {
+            format!("{}\n\n{}", existing.trim(), ANTIGRAVITY_RULES)
+        };
+        fs::write(&rules_path, &new_content)
+            .context("Failed to write .agents/rules/antigravity-rtk-rules.md")?;
+
+        if verbose > 0 {
+            eprintln!("Wrote .agents/rules/antigravity-rtk-rules.md");
+        }
+
+        println!("\nRTK configured for Google Antigravity.\n");
+        println!("  Rules: .agents/rules/antigravity-rtk-rules.md (installed)");
+    }
+    println!("  Antigravity will now use rtk commands for token savings.");
+    println!("  Test with: git status\n");
+
+    Ok(())
+}
+
 fn run_codex_mode(global: bool, verbose: u8) -> Result<()> {
     let (agents_md_path, rtk_md_path) = if global {
         let codex_dir = resolve_codex_dir()?;
@@ -1327,6 +1410,15 @@ fn run_codex_mode(global: bool, verbose: u8) -> Result<()> {
         (PathBuf::from(AGENTS_MD), PathBuf::from(RTK_MD))
     };
 
+    run_codex_mode_with_paths(agents_md_path, rtk_md_path, global, verbose)
+}
+
+fn run_codex_mode_with_paths(
+    agents_md_path: PathBuf,
+    rtk_md_path: PathBuf,
+    global: bool,
+    verbose: u8,
+) -> Result<()> {
     if global {
         if let Some(parent) = agents_md_path.parent() {
             fs::create_dir_all(parent).with_context(|| {
@@ -1342,7 +1434,11 @@ fn run_codex_mode(global: bool, verbose: u8) -> Result<()> {
     // from any CWD (worktrees, nested projects). Codex resolves @ references
     // relative to CWD, not the AGENTS.md file location.
     let rtk_md_ref = if global {
-        format!("@{}", rtk_md_path.display())
+        codex_rtk_md_ref(
+            rtk_md_path
+                .parent()
+                .context("RTK.md path missing parent directory")?,
+        )
     } else {
         RTK_MD_REF.to_string()
     };
@@ -1543,20 +1639,30 @@ fn patch_agents_md(path: &Path, rtk_md_ref: &str, verbose: u8) -> Result<bool> {
     Ok(true)
 }
 
-fn remove_rtk_reference_from_agents(path: &Path, verbose: u8) -> Result<bool> {
+fn has_rtk_reference(content: &str, refs: &[&str]) -> bool {
+    content
+        .lines()
+        .map(str::trim)
+        .any(|line| refs.contains(&line))
+}
+
+fn remove_rtk_reference_from_agents(path: &Path, refs: &[&str], verbose: u8) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
 
     let content = fs::read_to_string(path)
         .with_context(|| format!("Failed to read AGENTS.md: {}", path.display()))?;
-    if !content.contains(RTK_MD_REF) {
+    if !has_rtk_reference(&content, refs) {
         return Ok(false);
     }
 
     let new_content = content
         .lines()
-        .filter(|line| !line.trim().starts_with(RTK_MD_REF))
+        .filter(|line| {
+            let trimmed = line.trim();
+            !refs.contains(&trimmed)
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let cleaned = clean_double_blanks(&new_content);
@@ -1565,7 +1671,7 @@ fn remove_rtk_reference_from_agents(path: &Path, verbose: u8) -> Result<bool> {
 
     if verbose > 0 {
         eprintln!(
-            "Removed @RTK.md reference from AGENTS.md: {}",
+            "Removed RTK.md reference from AGENTS.md: {}",
             path.display()
         );
     }
@@ -1622,7 +1728,27 @@ fn resolve_claude_dir() -> Result<PathBuf> {
 }
 
 fn resolve_codex_dir() -> Result<PathBuf> {
-    resolve_home_subdir(super::constants::CODEX_DIR)
+    resolve_codex_dir_from(
+        std::env::var_os("CODEX_HOME").map(PathBuf::from),
+        dirs::home_dir(),
+    )
+}
+
+fn resolve_codex_dir_from(
+    codex_home: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(path) = codex_home.filter(|path| !path.as_os_str().is_empty()) {
+        return Ok(path);
+    }
+
+    home_dir
+        .map(|home| home.join(CODEX_DIR))
+        .context("Cannot determine Codex config directory. Set $CODEX_HOME or $HOME.")
+}
+
+fn codex_rtk_md_ref(codex_dir: &Path) -> String {
+    format!("@{}", codex_dir.join(RTK_MD).display())
 }
 
 fn resolve_kiro_dir() -> Result<PathBuf> {
@@ -1631,6 +1757,35 @@ fn resolve_kiro_dir() -> Result<PathBuf> {
 
 fn resolve_opencode_dir() -> Result<PathBuf> {
     resolve_home_subdir(".config/opencode")
+}
+
+fn kiro_steering_path(global: bool) -> Result<PathBuf> {
+    if global {
+        Ok(resolve_kiro_dir()?
+            .join(KIRO_STEERING_SUBDIR)
+            .join(KIRO_STEERING_FILE))
+    } else {
+        Ok(PathBuf::from(KIRO_DIR)
+            .join(KIRO_STEERING_SUBDIR)
+            .join(KIRO_STEERING_FILE))
+    }
+}
+
+fn prepare_kiro_steering_path(global: bool) -> Result<PathBuf> {
+    let path = kiro_steering_path(global)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "Failed to create Kiro steering directory: {}",
+                parent.display()
+            )
+        })?;
+    }
+    Ok(path)
+}
+
+fn ensure_kiro_steering_installed(path: &Path, verbose: u8) -> Result<bool> {
+    write_if_changed(path, KIRO_RULES, "Kiro steering", verbose)
 }
 
 /// Return OpenCode plugin path: ~/.config/opencode/plugins/rtk.ts
@@ -1679,36 +1834,7 @@ fn remove_opencode_plugin(verbose: u8) -> Result<Vec<PathBuf>> {
 // ─── Cursor Agent support ─────────────────────────────────────────────
 
 fn resolve_cursor_dir() -> Result<PathBuf> {
-    resolve_home_subdir(super::constants::CURSOR_DIR)
-}
-
-fn kiro_steering_path(global: bool) -> Result<PathBuf> {
-    if global {
-        Ok(resolve_kiro_dir()?
-            .join(KIRO_STEERING_SUBDIR)
-            .join(KIRO_STEERING_FILE))
-    } else {
-        Ok(PathBuf::from(KIRO_DIR)
-            .join(KIRO_STEERING_SUBDIR)
-            .join(KIRO_STEERING_FILE))
-    }
-}
-
-fn prepare_kiro_steering_path(global: bool) -> Result<PathBuf> {
-    let path = kiro_steering_path(global)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "Failed to create Kiro steering directory: {}",
-                parent.display()
-            )
-        })?;
-    }
-    Ok(path)
-}
-
-fn ensure_kiro_steering_installed(path: &Path, verbose: u8) -> Result<bool> {
-    write_if_changed(path, KIRO_RULES, "Kiro steering", verbose)
+    resolve_home_subdir(".cursor")
 }
 
 /// Install Cursor hooks: hook script + hooks.json
@@ -2157,7 +2283,7 @@ fn show_claude_config() -> Result<()> {
     println!("  rtk init -g --claude-md     # Legacy: full injection into ~/.claude/CLAUDE.md");
     println!("  rtk init -g --hook-only     # Hook only, no RTK.md");
     println!("  rtk init --codex            # Configure local AGENTS.md + RTK.md");
-    println!("  rtk init -g --codex         # Configure ~/.codex/AGENTS.md + ~/.codex/RTK.md");
+    println!("  rtk init -g --codex         # Configure $CODEX_HOME/AGENTS.md + $CODEX_HOME/RTK.md (or ~/.codex/)");
     println!("  rtk init --agent kiro       # Configure ./.kiro/steering/rtk.md");
     println!("  rtk init -g --agent kiro    # Configure ~/.kiro/steering/rtk.md");
     println!("  rtk init -g --opencode      # OpenCode plugin only");
@@ -2170,6 +2296,7 @@ fn show_codex_config() -> Result<()> {
     let codex_dir = resolve_codex_dir()?;
     let global_agents_md = codex_dir.join(AGENTS_MD);
     let global_rtk_md = codex_dir.join(RTK_MD);
+    let global_rtk_md_ref = codex_rtk_md_ref(&codex_dir);
     let local_agents_md = PathBuf::from(AGENTS_MD);
     let local_rtk_md = PathBuf::from(RTK_MD);
 
@@ -2183,8 +2310,8 @@ fn show_codex_config() -> Result<()> {
 
     if global_agents_md.exists() {
         let content = fs::read_to_string(&global_agents_md)?;
-        if content.contains(RTK_MD_REF) {
-            println!("[ok] Global AGENTS.md: @RTK.md reference");
+        if has_rtk_reference(&content, &[RTK_MD_REF, global_rtk_md_ref.as_str()]) {
+            println!("[ok] Global AGENTS.md: RTK.md reference");
         } else if content.contains("<!-- rtk-instructions") {
             println!("[!!] Global AGENTS.md: old inline RTK block");
         } else {
@@ -2202,7 +2329,7 @@ fn show_codex_config() -> Result<()> {
 
     if local_agents_md.exists() {
         let content = fs::read_to_string(&local_agents_md)?;
-        if content.contains(RTK_MD_REF) {
+        if has_rtk_reference(&content, &[RTK_MD_REF]) {
             println!("[ok] Local AGENTS.md: @RTK.md reference");
         } else if content.contains("<!-- rtk-instructions") {
             println!("[!!] Local AGENTS.md: old inline RTK block");
@@ -2215,7 +2342,7 @@ fn show_codex_config() -> Result<()> {
 
     println!("\nUsage:");
     println!("  rtk init --codex              # Configure local AGENTS.md + RTK.md");
-    println!("  rtk init -g --codex           # Configure ~/.codex/AGENTS.md + ~/.codex/RTK.md");
+    println!("  rtk init -g --codex           # Configure $CODEX_HOME/AGENTS.md + $CODEX_HOME/RTK.md (or ~/.codex/)");
     println!("  rtk init -g --codex --uninstall  # Remove global Codex RTK artifacts");
 
     Ok(())
@@ -2240,10 +2367,10 @@ fn show_kiro_config() -> Result<()> {
     }
 
     println!("\nUsage:");
-    println!("  rtk init --agent kiro              # Configure ./.kiro/steering/rtk.md");
-    println!("  rtk init -g --agent kiro           # Configure ~/.kiro/steering/rtk.md");
-    println!("  rtk init --agent kiro --show       # Show Kiro configuration");
-    println!("  rtk init --agent kiro --uninstall  # Remove local Kiro steering");
+    println!("  rtk init --agent kiro                 # Configure ./.kiro/steering/rtk.md");
+    println!("  rtk init -g --agent kiro              # Configure ~/.kiro/steering/rtk.md");
+    println!("  rtk init --agent kiro --show          # Show Kiro configuration");
+    println!("  rtk init --agent kiro --uninstall     # Remove local Kiro steering");
     println!("  rtk init -g --agent kiro --uninstall  # Remove global Kiro steering");
 
     Ok(())
@@ -2813,6 +2940,73 @@ More notes
     }
 
     #[test]
+    fn test_kiro_steering_install_and_update() {
+        let temp = TempDir::new().unwrap();
+        let steering_path = temp.path().join("rtk.md");
+
+        let changed = ensure_kiro_steering_installed(&steering_path, 0).unwrap();
+        assert!(changed);
+        let content = fs::read_to_string(&steering_path).unwrap();
+        assert_eq!(content, KIRO_RULES);
+
+        fs::write(&steering_path, "old").unwrap();
+        let changed_again = ensure_kiro_steering_installed(&steering_path, 0).unwrap();
+        assert!(changed_again);
+        let updated = fs::read_to_string(&steering_path).unwrap();
+        assert_eq!(updated, KIRO_RULES);
+    }
+
+    #[test]
+    fn test_kilocode_mode_creates_rules_file() {
+        let temp = TempDir::new().unwrap();
+        run_kilocode_mode_at(temp.path(), 0).unwrap();
+
+        let rules_path = temp.path().join(".kilocode/rules/rtk-rules.md");
+        assert!(rules_path.exists(), "Rules file should be created");
+        let content = fs::read_to_string(&rules_path).unwrap();
+        assert!(content.contains("RTK"), "Rules file should contain RTK");
+    }
+
+    #[test]
+    fn test_kilocode_mode_is_idempotent() {
+        let temp = TempDir::new().unwrap();
+        run_kilocode_mode_at(temp.path(), 0).unwrap();
+
+        let path = temp.path().join(".kilocode/rules/rtk-rules.md");
+        let first = fs::read_to_string(&path).unwrap();
+
+        // Second run should not overwrite
+        run_kilocode_mode_at(temp.path(), 0).unwrap();
+        let second = fs::read_to_string(&path).unwrap();
+        assert_eq!(first, second, "Idempotent: content should not change");
+    }
+
+    #[test]
+    fn test_antigravity_mode_creates_rules_file() {
+        let temp = TempDir::new().unwrap();
+        run_antigravity_mode_at(temp.path(), 0).unwrap();
+
+        let rules_path = temp.path().join(".agents/rules/antigravity-rtk-rules.md");
+        assert!(rules_path.exists(), "Rules file should be created");
+        let content = fs::read_to_string(&rules_path).unwrap();
+        assert!(content.contains("RTK"), "Rules file should contain RTK");
+    }
+
+    #[test]
+    fn test_antigravity_mode_is_idempotent() {
+        let temp = TempDir::new().unwrap();
+        run_antigravity_mode_at(temp.path(), 0).unwrap();
+
+        let path = temp.path().join(".agents/rules/antigravity-rtk-rules.md");
+        let first = fs::read_to_string(&path).unwrap();
+
+        // Second run should not overwrite
+        run_antigravity_mode_at(temp.path(), 0).unwrap();
+        let second = fs::read_to_string(&path).unwrap();
+        assert_eq!(first, second, "Idempotent: content should not change");
+    }
+
+    #[test]
     fn test_patch_agents_md_creates_missing_file() {
         let temp = TempDir::new().unwrap();
         let agents_md = temp.path().join("AGENTS.md");
@@ -2843,6 +3037,38 @@ More notes
     }
 
     #[test]
+    fn test_run_codex_mode_global_writes_absolute_reference_to_codex_dir() {
+        let temp = TempDir::new().unwrap();
+        let agents_md = temp.path().join("AGENTS.md");
+        let rtk_md = temp.path().join("RTK.md");
+
+        run_codex_mode_with_paths(agents_md.clone(), rtk_md.clone(), true, 0).unwrap();
+
+        assert!(rtk_md.exists());
+        assert_eq!(fs::read_to_string(&rtk_md).unwrap(), RTK_SLIM_CODEX);
+        assert_eq!(
+            fs::read_to_string(&agents_md).unwrap(),
+            format!("{}\n", codex_rtk_md_ref(temp.path()))
+        );
+    }
+
+    #[test]
+    fn test_resolve_codex_dir_prefers_codex_home_and_ignores_empty_value() {
+        let codex_home = PathBuf::from("/tmp/custom-codex-home");
+        let home_dir = PathBuf::from("/tmp/home");
+
+        let preferred =
+            resolve_codex_dir_from(Some(codex_home.clone()), Some(home_dir.clone())).unwrap();
+        let empty_falls_back =
+            resolve_codex_dir_from(Some(PathBuf::new()), Some(home_dir.clone())).unwrap();
+        let missing_falls_back = resolve_codex_dir_from(None, Some(home_dir.clone())).unwrap();
+
+        assert_eq!(preferred, codex_home);
+        assert_eq!(empty_falls_back, home_dir.join(".codex"));
+        assert_eq!(missing_falls_back, home_dir.join(".codex"));
+    }
+
+    #[test]
     fn test_uninstall_codex_at_is_idempotent() {
         let temp = TempDir::new().unwrap();
         let codex_dir = temp.path();
@@ -2865,20 +3091,22 @@ More notes
     }
 
     #[test]
-    fn test_kiro_steering_install_and_update() {
+    fn test_uninstall_codex_at_removes_absolute_reference() {
         let temp = TempDir::new().unwrap();
-        let steering_path = temp.path().join("rtk.md");
+        let codex_dir = temp.path();
+        let agents_md = codex_dir.join("AGENTS.md");
+        let rtk_md = codex_dir.join("RTK.md");
+        let absolute_ref = codex_rtk_md_ref(codex_dir);
 
-        let changed = ensure_kiro_steering_installed(&steering_path, 0).unwrap();
-        assert!(changed);
-        let content = fs::read_to_string(&steering_path).unwrap();
-        assert_eq!(content, KIRO_RULES);
+        fs::write(&agents_md, format!("# Team rules\n\n{}\n", absolute_ref)).unwrap();
+        fs::write(&rtk_md, "codex config").unwrap();
 
-        fs::write(&steering_path, "old").unwrap();
-        let changed_again = ensure_kiro_steering_installed(&steering_path, 0).unwrap();
-        assert!(changed_again);
-        let updated = fs::read_to_string(&steering_path).unwrap();
-        assert_eq!(updated, KIRO_RULES);
+        let removed = uninstall_codex_at(codex_dir, 0).unwrap();
+
+        assert_eq!(removed.len(), 2);
+        let content = fs::read_to_string(&agents_md).unwrap();
+        assert!(!content.contains(&absolute_ref));
+        assert!(content.contains("# Team rules"));
     }
 
     #[test]
