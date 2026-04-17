@@ -4,12 +4,12 @@
 // This is a thin delegating extension. All rewrite logic lives in RTK's Rust
 // registry via `rtk rewrite`, which remains the single source of truth.
 
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { isToolCallEventType } from "@oh-my-pi/pi-coding-agent";
+type ExtensionAPI = {
+  on(event: "tool_call", handler: (event: any) => Promise<{ block: true; reason: string } | void> | { block: true; reason: string } | void): void;
+};
 
 type RewriteDecision =
-  | { kind: "allow"; rewritten: string }
-  | { kind: "ask"; rewritten: string }
+  | { kind: "rewrite"; rewritten: string }
   | { kind: "deny"; reason: string }
   | { kind: "skip" };
 
@@ -39,7 +39,8 @@ async function rewriteWithRtk(command: string): Promise<RewriteDecision> {
 
     switch (exitCode) {
       case 0:
-        return stdout ? { kind: "allow", rewritten: stdout } : { kind: "skip" };
+      case 3:
+        return stdout ? { kind: "rewrite", rewritten: stdout } : { kind: "skip" };
       case 1:
         return { kind: "skip" };
       case 2:
@@ -47,8 +48,6 @@ async function rewriteWithRtk(command: string): Promise<RewriteDecision> {
           kind: "deny",
           reason: stderr || `Blocked by RTK policy: ${command}`,
         };
-      case 3:
-        return stdout ? { kind: "ask", rewritten: stdout } : { kind: "skip" };
       default:
         return { kind: "skip" };
     }
@@ -59,8 +58,8 @@ async function rewriteWithRtk(command: string): Promise<RewriteDecision> {
 }
 
 export default function rtkOmpExtension(pi: ExtensionAPI) {
-  pi.on("tool_call", async (event, ctx) => {
-    if (!isToolCallEventType("bash", event)) {
+  pi.on("tool_call", async (event) => {
+    if (event.toolName !== "bash") {
       return;
     }
 
@@ -75,28 +74,6 @@ export default function rtkOmpExtension(pi: ExtensionAPI) {
     }
     if (decision.kind === "deny") {
       return { block: true, reason: decision.reason };
-    }
-    if (decision.kind === "allow") {
-      event.input.command = decision.rewritten;
-      return;
-    }
-
-    if (!ctx.hasUI) {
-      return {
-        block: true,
-        reason: `RTK rewrite requires confirmation, but no UI is available. Original: ${original} Rewritten: ${decision.rewritten}`,
-      };
-    }
-
-    const approved = await ctx.ui.confirm(
-      "Allow RTK rewrite?",
-      `RTK wants to run the rewritten bash command.\n\nOriginal:\n${original}\n\nRewritten:\n${decision.rewritten}`,
-    );
-    if (!approved) {
-      return {
-        block: true,
-        reason: `RTK rewrite rejected by user. Original: ${original} Rewritten: ${decision.rewritten}`,
-      };
     }
 
     event.input.command = decision.rewritten;
