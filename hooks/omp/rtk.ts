@@ -13,18 +13,12 @@ type RewriteDecision =
   | { kind: "deny"; reason: string }
   | { kind: "skip" };
 
-let rtkMissing = false;
-
 async function readText(stream: ReadableStream<Uint8Array> | null | undefined): Promise<string> {
   if (!stream) return "";
   return (await new Response(stream).text()).trim();
 }
 
 async function rewriteWithRtk(command: string): Promise<RewriteDecision> {
-  if (rtkMissing) {
-    return { kind: "skip" };
-  }
-
   try {
     const proc = Bun.spawn(["rtk", "rewrite", command], {
       stdout: "pipe",
@@ -52,12 +46,18 @@ async function rewriteWithRtk(command: string): Promise<RewriteDecision> {
         return { kind: "skip" };
     }
   } catch {
-    rtkMissing = true;
     return { kind: "skip" };
   }
 }
 
 export default function rtkOmpExtension(pi: ExtensionAPI) {
+  // Startup check: if rtk is not on PATH, register no handler and stay silent.
+  // Matches the opencode plugin pattern (`await $\`which rtk\``) and avoids
+  // paying a spawn cost on every bash tool_call when rtk is unavailable.
+  if (!Bun.which("rtk")) {
+    return;
+  }
+
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") {
       return;
