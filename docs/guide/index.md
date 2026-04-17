@@ -36,7 +36,7 @@ Zero config changes to your workflow. The hook handles everything automatically.
 
 1. **[Installation](./getting-started/installation.md)** — Install RTK and verify you have the right package
 2. **[Quick Start](./getting-started/quick-start.md)** — Connect to your AI assistant in 5 minutes
-3. **[Supported Agents](./getting-started/supported-agents.md)** — Claude Code, Cursor, Copilot, Gemini, and 7 more
+3. **[Supported Agents](./getting-started/supported-agents.md)** — Claude Code, Cursor, Copilot, Gemini, and 9 more
 
 ## Measure your savings
 

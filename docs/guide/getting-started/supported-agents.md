@@ -1,19 +1,19 @@
 ---
 title: Supported Agents
-description: How to integrate RTK with Claude Code, Cursor, Copilot, Cline, Windsurf, Codex, OpenCode, Kilo Code, and Antigravity
+description: How to integrate RTK with Claude Code, Cursor, Copilot, Cline, Windsurf, Codex, OpenCode, Kilo Code, Antigravity, and Oh My Pi
 sidebar:
   order: 3
 ---
 
 # Supported Agents
 
-RTK supports 12 AI coding agents across 3 integration tiers. Mistral Vibe support is planned.
+RTK supports 13 AI coding agents across 3 integration tiers. Mistral Vibe support is planned.
 
 ## How it works
 
-Each agent integration intercepts CLI commands before execution and rewrites them to their RTK equivalent. The agent runs `rtk cargo test` instead of `cargo test`, sees filtered output, and uses up to 90% fewer tokens — without any change to your workflow.
+Hook, plugin, and extension integrations intercept CLI commands before execution and rewrite them to their RTK equivalent. Rules-file integrations install prompt-level guidance that tells the model to prefer `rtk <cmd>` instead.
 
-All rewrite logic lives in the RTK binary (`rtk rewrite`). Agent hooks are thin delegates that parse the agent-specific JSON format and call `rtk rewrite` for the actual decision.
+All transparent rewrite integrations delegate final rewrite decisions to the RTK binary (`rtk rewrite`).
 
 ```
 Agent runs "cargo test"
@@ -35,6 +35,7 @@ Agent runs "cargo test"
 | Gemini CLI | Rust binary (`BeforeTool`) | Yes |
 | OpenCode | TypeScript plugin (`tool.execute.before`) | Yes |
 | OpenClaw | TypeScript plugin (`before_tool_call`) | Yes |
+| Oh My Pi (OMP) | TypeScript extension (`tool_call`) | Yes |
 | Cline / Roo Code | Rules file (prompt-level) | N/A |
 | Windsurf | Rules file (prompt-level) | N/A |
 | Codex CLI | AGENTS.md instructions | N/A |
@@ -112,6 +113,16 @@ rtk init --windsurf    # creates .windsurfrules in current project
 rtk init --codex    # creates AGENTS.md or patches existing one
 ```
 
+### Oh My Pi
+
+```bash
+rtk init --agent omp      # creates ./.omp/extensions/rtk.ts
+rtk init -g --agent omp   # creates ~/.omp/agent/extensions/rtk.ts
+```
+
+Oh My Pi loads project extensions from `.omp/extensions/` and user extensions from `~/.omp/agent/extensions/`. RTK installs a dedicated `rtk.ts` extension that intercepts `bash` tool calls and delegates rewrite decisions to `rtk rewrite`.
+
+
 ### Kilo Code
 
 ```bash
@@ -137,10 +148,10 @@ Support is blocked on upstream `BeforeToolCallback` ([mistral-vibe#531](https://
 | Tier | Mechanism | How rewrites work |
 |------|-----------|------------------|
 | **Full hook** | Shell script or Rust binary, intercepts via agent API | Transparent — agent never sees the raw command |
-| **Plugin** | TypeScript/JS in agent's plugin system | Transparent — in-place mutation |
+| **Plugin / extension** | TypeScript/JS in the agent runtime | Transparent — in-place mutation |
 | **Rules file** | Prompt-level instructions | Guidance only — agent is told to prefer `rtk <cmd>` |
 
-Rules file integrations (Cline, Windsurf, Codex, Kilo Code, Antigravity) rely on the model following instructions. Full hook integrations (Claude Code, Cursor, Gemini) are guaranteed — the command is rewritten before the agent sees it.
+Rules file integrations (Cline, Windsurf, Codex, Kilo Code, Antigravity) rely on the model following instructions. Full hook integrations (Claude Code, Cursor, Gemini) and runtime extension/plugin integrations (OpenCode, Oh My Pi) transparently rewrite commands before execution.
 
 ## Windows support
 
