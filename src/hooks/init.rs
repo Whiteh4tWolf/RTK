@@ -8,12 +8,14 @@ use tempfile::NamedTempFile;
 
 use super::constants::{
     BEFORE_TOOL_KEY, CLAUDE_DIR, CLAUDE_HOOK_COMMAND, CODEX_DIR, CURSOR_HOOK_COMMAND,
-    GEMINI_HOOK_FILE, HOOKS_JSON, HOOKS_SUBDIR, PRE_TOOL_USE_KEY, REWRITE_HOOK_FILE, SETTINGS_JSON,
+    GEMINI_HOOK_FILE, HOOKS_JSON, HOOKS_SUBDIR, OMP_GLOBAL_EXTENSION_PATH,
+    OMP_PROJECT_EXTENSION_PATH, PRE_TOOL_USE_KEY, REWRITE_HOOK_FILE, SETTINGS_JSON,
 };
 use super::integrity;
 
 // Embedded OpenCode plugin (auto-rewrite)
 const OPENCODE_PLUGIN: &str = include_str!("../../hooks/opencode/rtk.ts");
+const OMP_EXTENSION: &str = include_str!("../../hooks/omp/rtk.ts");
 
 // Embedded slim RTK awareness instructions
 const RTK_SLIM: &str = include_str!("../../hooks/claude/rtk-awareness.md");
@@ -534,10 +536,21 @@ fn remove_hook_from_settings(verbose: u8) -> Result<bool> {
     Ok(removed)
 }
 
-/// Full uninstall for Claude, Gemini, Codex, or Cursor artifacts.
-pub fn uninstall(global: bool, gemini: bool, codex: bool, cursor: bool, verbose: u8) -> Result<()> {
+/// Full uninstall for Claude, Gemini, Codex, Cursor, or Oh My Pi artifacts.
+pub fn uninstall(
+    global: bool,
+    gemini: bool,
+    codex: bool,
+    cursor: bool,
+    omp: bool,
+    verbose: u8,
+) -> Result<()> {
     if codex {
         return uninstall_codex(global, verbose);
+    }
+
+    if omp {
+        return uninstall_omp(global, verbose);
     }
 
     if cursor {
@@ -652,6 +665,60 @@ pub fn uninstall(global: bool, gemini: bool, codex: bool, cursor: bool, verbose:
     }
 
     Ok(())
+}
+
+fn uninstall_omp(global: bool, verbose: u8) -> Result<()> {
+    let base_dir = if global {
+        dirs::home_dir().context("Cannot determine home directory. Is $HOME set?")?
+    } else {
+        std::env::current_dir()?
+    };
+    let removed = uninstall_omp_at(&base_dir, global, verbose)?;
+
+    if removed.is_empty() {
+        println!("RTK was not installed for Oh My Pi (nothing to remove)");
+    } else {
+        println!("RTK uninstalled for Oh My Pi:");
+        for item in removed {
+            println!("  - {}", item);
+        }
+    }
+
+    Ok(())
+}
+
+fn uninstall_omp_at(base_dir: &Path, global: bool, verbose: u8) -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+    let extension_path = omp_extension_path(base_dir, global);
+
+    if !extension_path.exists() {
+        return Ok(removed);
+    }
+
+    let content = fs::read_to_string(&extension_path)
+        .with_context(|| format!("Failed to read OMP extension: {}", extension_path.display()))?;
+    if omp_extension_matches_stock(&content) {
+        fs::remove_file(&extension_path).with_context(|| {
+            format!(
+                "Failed to remove OMP extension: {}",
+                extension_path.display()
+            )
+        })?;
+        if verbose > 0 {
+            eprintln!("Removed OMP extension: {}", extension_path.display());
+        }
+        removed.push(format!("Extension: {}", extension_path.display()));
+        return Ok(removed);
+    }
+
+    if omp_extension_contains_rtk(&content) {
+        anyhow::bail!(
+            "OMP extension at {} contains RTK content that does not match the stock extension. Remove the file manually.",
+            extension_path.display()
+        );
+    }
+
+    Ok(removed)
 }
 
 fn uninstall_codex(global: bool, verbose: u8) -> Result<()> {
@@ -1341,6 +1408,7 @@ fn run_kilocode_mode_at(base_dir: &Path, verbose: u8) -> Result<()> {
     let existing = fs::read_to_string(&rules_path).unwrap_or_default();
     if existing.contains("RTK") || existing.contains("rtk") {
         println!("\nRTK already configured for Kilo Code in this project.\n");
+
         println!("  Rules: .kilocode/rules/rtk-rules.md (already present)");
     } else {
         fs::create_dir_all(&target_dir).context("Failed to create .kilocode/rules directory")?;
@@ -1401,6 +1469,117 @@ fn run_antigravity_mode_at(base_dir: &Path, verbose: u8) -> Result<()> {
     }
     println!("  Antigravity will now use rtk commands for token savings.");
     println!("  Test with: git status\n");
+
+    Ok(())
+}
+
+const OMP_EXTENSION_MARKER: &str = "// RTK - Rust Token Killer";
+
+fn omp_extension_contains_rtk(existing: &str) -> bool {
+    existing.contains(OMP_EXTENSION_MARKER)
+}
+
+fn omp_extension_matches_stock(existing: &str) -> bool {
+    existing.trim() == OMP_EXTENSION.trim()
+}
+
+fn omp_extension_path(base_dir: &Path, global: bool) -> PathBuf {
+    if global {
+        base_dir.join(OMP_GLOBAL_EXTENSION_PATH)
+    } else {
+        base_dir.join(OMP_PROJECT_EXTENSION_PATH)
+    }
+}
+
+fn install_omp_extension_file(extension_path: &Path, verbose: u8) -> Result<bool> {
+    let existing = if extension_path.exists() {
+        fs::read_to_string(extension_path).with_context(|| {
+            format!("Failed to read OMP extension: {}", extension_path.display())
+        })?
+    } else {
+        String::new()
+    };
+
+    if omp_extension_matches_stock(&existing) {
+        return Ok(false);
+    }
+    if omp_extension_contains_rtk(&existing) {
+        anyhow::bail!(
+            "OMP extension at {} contains RTK content that does not match the stock extension. Update or remove the file manually, then re-run the command.",
+            extension_path.display()
+        );
+    }
+    if !existing.trim().is_empty() {
+        anyhow::bail!(
+            "OMP extension file at {} already exists. Move, merge, or delete it manually, then re-run the command.",
+            extension_path.display()
+        );
+    }
+
+    if let Some(parent) = extension_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create directory: {}", parent.display()))?;
+    }
+
+    atomic_write(extension_path, OMP_EXTENSION).with_context(|| {
+        format!(
+            "Failed to write OMP extension: {}",
+            extension_path.display()
+        )
+    })?;
+    if verbose > 0 {
+        eprintln!("Wrote {}", extension_path.display());
+    }
+
+    Ok(true)
+}
+
+pub fn run_omp_mode(global: bool, verbose: u8) -> Result<()> {
+    let base_dir = if global {
+        dirs::home_dir().context("Cannot determine home directory. Is $HOME set?")?
+    } else {
+        std::env::current_dir()?
+    };
+    run_omp_mode_at(&base_dir, global, verbose)
+}
+
+fn run_omp_mode_at(base_dir: &Path, global: bool, verbose: u8) -> Result<()> {
+    let extension_path = omp_extension_path(base_dir, global);
+    let installed = install_omp_extension_file(&extension_path, verbose)?;
+
+    if installed {
+        if global {
+            println!("\nRTK configured for Oh My Pi (global).\n");
+            println!("  Extension: {} (installed)", extension_path.display());
+            println!(
+                "  OMP will now rewrite supported bash tool calls through RTK in every project."
+            );
+        } else {
+            println!("\nRTK configured for Oh My Pi in this project.\n");
+            println!("  Extension: {} (installed)", extension_path.display());
+            println!(
+                "  OMP will now rewrite supported bash tool calls through RTK in this project."
+            );
+        }
+    } else if global {
+        println!("\nRTK already configured for Oh My Pi (global).\n");
+        println!(
+            "  Extension: {} (already present)",
+            extension_path.display()
+        );
+        println!("  OMP will now rewrite supported bash tool calls through RTK in every project.");
+    } else {
+        println!("\nRTK already configured for Oh My Pi in this project.\n");
+        println!(
+            "  Extension: {} (already present)",
+            extension_path.display()
+        );
+        println!("  OMP will now rewrite supported bash tool calls through RTK in this project.");
+    }
+    println!("  Restart OMP. Test with: git status\n");
 
     Ok(())
 }
@@ -2069,12 +2248,59 @@ fn remove_cursor_hook_from_json(root: &mut serde_json::Value) -> bool {
 }
 
 /// Show current rtk configuration
-pub fn show_config(codex: bool) -> Result<()> {
+pub fn show_config(codex: bool, omp: bool) -> Result<()> {
     if codex {
         return show_codex_config();
     }
+    if omp {
+        return show_omp_config();
+    }
 
     show_claude_config()
+}
+
+fn print_omp_extension_status(label: &str, extension_path: &Path) -> Result<()> {
+    if extension_path.exists() {
+        let content = fs::read_to_string(extension_path)?;
+        if omp_extension_matches_stock(&content) {
+            println!("[ok] {}: {}", label, extension_path.display());
+        } else if omp_extension_contains_rtk(&content) {
+            println!(
+                "[warn] {}: {} contains RTK content but differs from the stock OMP extension",
+                label,
+                extension_path.display()
+            );
+        } else {
+            println!(
+                "[--] {}: {} exists but rtk is not configured",
+                label,
+                extension_path.display()
+            );
+        }
+    } else {
+        println!("[--] {}: {} (not found)", label, extension_path.display());
+    }
+
+    Ok(())
+}
+
+fn show_omp_config() -> Result<()> {
+    let home = dirs::home_dir().context("Cannot determine home directory. Is $HOME set?")?;
+    let cwd = std::env::current_dir()?;
+    let global_extension = omp_extension_path(&home, true);
+    let project_extension = omp_extension_path(&cwd, false);
+
+    println!("rtk Configuration (Oh My Pi):\n");
+    print_omp_extension_status("Global extension", &global_extension)?;
+    print_omp_extension_status("Project extension", &project_extension)?;
+
+    println!("\nUsage:");
+    println!("  rtk init --agent omp                 # Configure ./.omp/extensions/rtk.ts");
+    println!("  rtk init -g --agent omp              # Configure ~/.omp/agent/extensions/rtk.ts");
+    println!("  rtk init --agent omp --uninstall     # Remove project OMP RTK extension");
+    println!("  rtk init -g --agent omp --uninstall  # Remove global OMP RTK extension");
+
+    Ok(())
 }
 
 fn show_claude_config() -> Result<()> {
@@ -2757,6 +2983,104 @@ More content"#;
         assert!(!plugin_path.exists());
     }
 
+    #[test]
+    fn test_omp_extension_install_and_idempotent() {
+        let temp = TempDir::new().unwrap();
+        let extension_path = omp_extension_path(temp.path(), false);
+
+        let changed = install_omp_extension_file(&extension_path, 0).unwrap();
+        assert!(changed);
+        let content = fs::read_to_string(&extension_path).unwrap();
+        assert_eq!(content, OMP_EXTENSION);
+
+        let changed_again = install_omp_extension_file(&extension_path, 0).unwrap();
+        assert!(!changed_again);
+        let content_again = fs::read_to_string(&extension_path).unwrap();
+        assert_eq!(content_again, OMP_EXTENSION);
+    }
+
+    #[test]
+    fn test_omp_extension_rejects_stale_rtk_content() {
+        let temp = TempDir::new().unwrap();
+        let extension_path = omp_extension_path(temp.path(), false);
+        fs::create_dir_all(extension_path.parent().unwrap()).unwrap();
+        fs::write(&extension_path, "// RTK - Rust Token Killer\n// stale").unwrap();
+
+        let err = install_omp_extension_file(&extension_path, 0).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("does not match the stock extension"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_omp_extension_rejects_unmanaged_file() {
+        let temp = TempDir::new().unwrap();
+        let extension_path = omp_extension_path(temp.path(), false);
+        fs::create_dir_all(extension_path.parent().unwrap()).unwrap();
+        fs::write(
+            &extension_path,
+            "export default function userExtension() {}\n",
+        )
+        .unwrap();
+
+        let err = install_omp_extension_file(&extension_path, 0).unwrap_err();
+        assert!(
+            err.to_string().contains("already exists"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_omp_mode_creates_global_extension() {
+        let temp = TempDir::new().unwrap();
+        run_omp_mode_at(temp.path(), true, 0).unwrap();
+
+        let extension_path = temp.path().join(".omp/agent/extensions/rtk.ts");
+        assert!(extension_path.exists(), "OMP extension should be created");
+        let content = fs::read_to_string(&extension_path).unwrap();
+        assert_eq!(content, OMP_EXTENSION);
+    }
+
+    #[test]
+    fn test_omp_mode_creates_project_extension() {
+        let temp = TempDir::new().unwrap();
+        run_omp_mode_at(temp.path(), false, 0).unwrap();
+
+        let extension_path = temp.path().join(".omp/extensions/rtk.ts");
+        assert!(extension_path.exists(), "OMP extension should be created");
+        let content = fs::read_to_string(&extension_path).unwrap();
+        assert_eq!(content, OMP_EXTENSION);
+    }
+
+    #[test]
+    fn test_uninstall_omp_at_removes_stock_extension() {
+        let temp = TempDir::new().unwrap();
+        let extension_path = omp_extension_path(temp.path(), false);
+        fs::create_dir_all(extension_path.parent().unwrap()).unwrap();
+        fs::write(&extension_path, OMP_EXTENSION).unwrap();
+
+        let removed = uninstall_omp_at(temp.path(), false, 0).unwrap();
+        assert_eq!(removed.len(), 1);
+        assert!(!extension_path.exists());
+    }
+
+    #[test]
+    fn test_uninstall_omp_at_preserves_unmanaged_extension() {
+        let temp = TempDir::new().unwrap();
+        let extension_path = omp_extension_path(temp.path(), false);
+        fs::create_dir_all(extension_path.parent().unwrap()).unwrap();
+        fs::write(
+            &extension_path,
+            "export default function userExtension() {}\n",
+        )
+        .unwrap();
+
+        let removed = uninstall_omp_at(temp.path(), false, 0).unwrap();
+        assert!(removed.is_empty());
+        assert!(extension_path.exists());
+    }
     #[test]
     fn test_migration_warns_on_missing_end_marker() {
         let input = "<!-- rtk-instructions v2 -->\nOLD STUFF\nNo end marker";
@@ -3691,7 +4015,7 @@ More notes
         let tmp = TempDir::new().unwrap();
         with_claude_dir_override(&tmp, |claude_dir| {
             run_default_mode(true, PatchMode::Auto, 0, false).unwrap();
-            uninstall(true, false, false, false, 0).unwrap();
+            uninstall(true, false, false, false, false, 0).unwrap();
 
             assert!(!claude_dir.join(RTK_MD).exists(), "RTK.md must be removed");
             let settings_content =
