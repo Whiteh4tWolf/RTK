@@ -3037,6 +3037,21 @@ mod tests {
     }
 
     #[test]
+    fn test_npx_unknown_tool_passthrough() {
+        // The bug (rtk-ai/rtk#815) was that unknown tools under `rtk npx`
+        // were dispatched to `npm` instead of `npx`. At the parse level, the
+        // Npx variant must carry all args through unchanged so the dispatch
+        // arm can forward them to npx.
+        let cli = Cli::try_parse_from(["rtk", "npx", "cowsay", "hello"]).unwrap();
+        match cli.command {
+            Commands::Npx { args } => {
+                assert_eq!(args, vec!["cowsay", "hello"]);
+            }
+            _ => panic!("Expected Commands::Npx for unknown tool"),
+        }
+    }
+
+    #[test]
     fn test_validate_init_target_selection_rejects_omp_conflicts() {
         let cases = vec![
             (
@@ -3172,20 +3187,5 @@ mod tests {
             false,
         )
         .unwrap();
-    }
-
-    #[test]
-    fn test_npx_unknown_tool_passthrough() {
-        // The bug (rtk-ai/rtk#815) was that unknown tools under `rtk npx`
-        // were dispatched to `npm` instead of `npx`. At the parse level, the
-        // Npx variant must carry all args through unchanged so the dispatch
-        // arm can forward them to npx.
-        let cli = Cli::try_parse_from(["rtk", "npx", "cowsay", "hello"]).unwrap();
-        match cli.command {
-            Commands::Npx { args } => {
-                assert_eq!(args, vec!["cowsay", "hello"]);
-            }
-            _ => panic!("Expected Commands::Npx for unknown tool"),
-        }
     }
 }
