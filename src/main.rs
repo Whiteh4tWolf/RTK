@@ -44,6 +44,8 @@ pub enum AgentTarget {
     Kilocode,
     /// Google Antigravity
     Antigravity,
+    /// Oh My Pi (OMP)
+    Omp,
 }
 
 #[derive(Parser)]
@@ -1326,6 +1328,47 @@ fn validate_pnpm_filters(filters: &[String], command: &PnpmCommands) -> Option<S
     }
 }
 
+fn validate_init_target_selection(
+    codex: bool,
+    gemini: bool,
+    agent: Option<AgentTarget>,
+    opencode: bool,
+    claude_md: bool,
+    hook_only: bool,
+    auto_patch: bool,
+    no_patch: bool,
+    copilot: bool,
+) -> Result<()> {
+    if agent == Some(AgentTarget::Omp) {
+        if codex {
+            anyhow::bail!("--codex cannot be combined with --agent omp");
+        }
+        if gemini {
+            anyhow::bail!("--gemini cannot be combined with --agent omp");
+        }
+        if opencode {
+            anyhow::bail!("--agent omp cannot be combined with --opencode");
+        }
+        if claude_md {
+            anyhow::bail!("--agent omp cannot be combined with --claude-md");
+        }
+        if hook_only {
+            anyhow::bail!("--agent omp cannot be combined with --hook-only");
+        }
+        if auto_patch {
+            anyhow::bail!("--agent omp cannot be combined with --auto-patch");
+        }
+        if no_patch {
+            anyhow::bail!("--agent omp cannot be combined with --no-patch");
+        }
+        if copilot {
+            anyhow::bail!("--agent omp cannot be combined with --copilot");
+        }
+    }
+
+    Ok(())
+}
+
 fn main() {
     let code = match run_cli() {
         Ok(code) => code,
@@ -1757,11 +1800,16 @@ fn run_cli() -> Result<i32> {
             codex,
             copilot,
         } => {
+            validate_init_target_selection(
+                codex, gemini, agent, opencode, claude_md, hook_only, auto_patch, no_patch, copilot,
+            )?;
             if show {
-                hooks::init::show_config(codex)?;
+                let omp = agent == Some(AgentTarget::Omp);
+                hooks::init::show_config(codex, omp)?;
             } else if uninstall {
                 let cursor = agent == Some(AgentTarget::Cursor);
-                hooks::init::uninstall(global, gemini, codex, cursor, cli.verbose)?;
+                let omp = agent == Some(AgentTarget::Omp);
+                hooks::init::uninstall(global, gemini, codex, cursor, omp, cli.verbose)?;
             } else if gemini {
                 let patch_mode = if auto_patch {
                     hooks::init::PatchMode::Auto
@@ -1785,6 +1833,8 @@ fn run_cli() -> Result<i32> {
                     );
                 }
                 hooks::init::run_antigravity_mode(cli.verbose)?;
+            } else if agent == Some(AgentTarget::Omp) {
+                hooks::init::run_omp_mode(global, cli.verbose)?;
             } else {
                 let install_opencode = opencode;
                 let install_claude = !opencode;
@@ -2999,5 +3049,143 @@ mod tests {
             }
             _ => panic!("Expected Commands::Npx for unknown tool"),
         }
+    }
+
+    #[test]
+    fn test_validate_init_target_selection_rejects_omp_conflicts() {
+        let cases = vec![
+            (
+                true,
+                false,
+                Some(AgentTarget::Omp),
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                "--codex cannot be combined with --agent omp",
+            ),
+            (
+                false,
+                true,
+                Some(AgentTarget::Omp),
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                "--gemini cannot be combined with --agent omp",
+            ),
+            (
+                false,
+                false,
+                Some(AgentTarget::Omp),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                "--agent omp cannot be combined with --opencode",
+            ),
+            (
+                false,
+                false,
+                Some(AgentTarget::Omp),
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+                "--agent omp cannot be combined with --claude-md",
+            ),
+            (
+                false,
+                false,
+                Some(AgentTarget::Omp),
+                false,
+                false,
+                true,
+                false,
+                false,
+                false,
+                "--agent omp cannot be combined with --hook-only",
+            ),
+            (
+                false,
+                false,
+                Some(AgentTarget::Omp),
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+                "--agent omp cannot be combined with --auto-patch",
+            ),
+            (
+                false,
+                false,
+                Some(AgentTarget::Omp),
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+                "--agent omp cannot be combined with --no-patch",
+            ),
+            (
+                false,
+                false,
+                Some(AgentTarget::Omp),
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                "--agent omp cannot be combined with --copilot",
+            ),
+        ];
+
+        for (
+            codex,
+            gemini,
+            agent,
+            opencode,
+            claude_md,
+            hook_only,
+            auto_patch,
+            no_patch,
+            copilot,
+            expected,
+        ) in cases
+        {
+            let err = validate_init_target_selection(
+                codex, gemini, agent, opencode, claude_md, hook_only, auto_patch, no_patch, copilot,
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn test_validate_init_target_selection_allows_plain_omp() {
+        validate_init_target_selection(
+            false,
+            false,
+            Some(AgentTarget::Omp),
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
     }
 }
