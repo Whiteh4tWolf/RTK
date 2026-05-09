@@ -23,11 +23,18 @@ pub fn run(args: &[String], verbose: u8) -> Result<i32> {
         .iter()
         .any(|a| (a.starts_with('-') && !a.starts_with("--") && a.contains('a')) || a == "--all");
 
-    // `-l` (or any short cluster containing 'l') means the user explicitly asked
-    // for the long listing, so we preserve permission info as octal.
-    let show_long = args
-        .iter()
-        .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('l'));
+    // Per `man ls`, the long listing is triggered by `-l` and also implied by
+    // `-g`, `-n`, `-o`, and `--full-time`. In any of those cases we preserve
+    // permission info as octal.
+    let show_long = args.iter().any(|a| {
+        if a == "--full-time" {
+            return true;
+        }
+        if a.starts_with('-') && !a.starts_with("--") {
+            return a.chars().any(|c| matches!(c, 'l' | 'g' | 'n' | 'o'));
+        }
+        false
+    });
 
     let flags: Vec<&str> = args
         .iter()
@@ -159,40 +166,36 @@ fn parse_ls_line(line: &str) -> Option<(char, String, u64, String)> {
 /// Convert an `ls`-style permission string (e.g. `-rw-r--r--`, `drwxr-xr-x`,
 /// `-rwsr-xr-t`) into octal notation (e.g. `644`, `755`, `4755`).
 ///
-/// Returns an empty string if the input does not look like a permission field.
+/// Returns `None` if the input does not look like a permission field.
 /// Special bits (setuid/setgid/sticky) are encoded as a leading 4th digit when
 /// any are set; otherwise we emit a 3-digit value to stay compact.
-fn perms_to_octal(perms: &str) -> String {
+fn perms_to_octal(perms: &str) -> Option<String> {
     if perms.len() < 10 || !perms.is_ascii() {
-        return String::new();
+        return None;
     }
     let b = perms.as_bytes();
+
+    fn perm_value(read: bool, write: bool, exec: bool) -> u32 {
+        ((read as u32) << 2) | ((write as u32) << 1) | (exec as u32)
+    }
 
     let owner_x = matches!(b[3], b'x' | b's');
     let group_x = matches!(b[6], b'x' | b's');
     let other_x = matches!(b[9], b'x' | b't');
 
-    let owner = (if b[1] == b'r' { 4 } else { 0 })
-        + (if b[2] == b'w' { 2 } else { 0 })
-        + (if owner_x { 1 } else { 0 });
-    let group = (if b[4] == b'r' { 4 } else { 0 })
-        + (if b[5] == b'w' { 2 } else { 0 })
-        + (if group_x { 1 } else { 0 });
-    let other = (if b[7] == b'r' { 4 } else { 0 })
-        + (if b[8] == b'w' { 2 } else { 0 })
-        + (if other_x { 1 } else { 0 });
+    let owner = perm_value(b[1] == b'r', b[2] == b'w', owner_x);
+    let group = perm_value(b[4] == b'r', b[5] == b'w', group_x);
+    let other = perm_value(b[7] == b'r', b[8] == b'w', other_x);
 
     let setuid = matches!(b[3], b's' | b'S');
     let setgid = matches!(b[6], b's' | b'S');
     let sticky = matches!(b[9], b't' | b'T');
-    let special = (if setuid { 4 } else { 0 })
-        + (if setgid { 2 } else { 0 })
-        + (if sticky { 1 } else { 0 });
+    let special = perm_value(setuid, setgid, sticky);
 
     if special > 0 {
-        format!("{}{}{}{}", special, owner, group, other)
+        Some(format!("{}{}{}{}", special, owner, group, other))
     } else {
-        format!("{}{}{}", owner, group, other)
+        Some(format!("{}{}{}", owner, group, other))
     }
 }
 
@@ -210,8 +213,8 @@ fn perms_to_octal(perms: &str) -> String {
 fn compact_ls(raw: &str, show_all: bool, show_long: bool) -> (String, String) {
     use std::collections::HashMap;
 
-    let mut dirs: Vec<(String, String)> = Vec::new(); // (name, octal_perms)
-    let mut files: Vec<(String, String, String)> = Vec::new(); // (name, size, octal_perms)
+    let mut dirs: Vec<(String, Option<String>)> = Vec::new(); // (name, octal_perms)
+    let mut files: Vec<(String, String, Option<String>)> = Vec::new(); // (name, size, octal_perms)
     let mut by_ext: HashMap<String, usize> = HashMap::new();
 
     for line in raw.lines() {
@@ -233,7 +236,13 @@ fn compact_ls(raw: &str, show_all: bool, show_long: bool) -> (String, String) {
             continue;
         }
 
-        let octal = perms_to_octal(&perms);
+        // Only parse perms when the user actually wants the long listing —
+        // skip the work otherwise.
+        let octal = if show_long {
+            perms_to_octal(&perms)
+        } else {
+            None
+        };
 
         if file_type == 'd' {
             dirs.push((name, octal));
@@ -256,7 +265,7 @@ fn compact_ls(raw: &str, show_all: bool, show_long: bool) -> (String, String) {
 
     // Dirs first, compact
     for (name, octal) in &dirs {
-        if show_long && !octal.is_empty() {
+        if let Some(octal) = octal {
             entries.push_str(octal);
             entries.push_str("  ");
         }
@@ -266,7 +275,7 @@ fn compact_ls(raw: &str, show_all: bool, show_long: bool) -> (String, String) {
 
     // Files with size
     for (name, size, octal) in &files {
-        if show_long && !octal.is_empty() {
+        if let Some(octal) = octal {
             entries.push_str(octal);
             entries.push_str("  ");
         }
@@ -538,33 +547,33 @@ mod tests {
 
     #[test]
     fn test_perms_to_octal_common() {
-        assert_eq!(perms_to_octal("-rw-r--r--"), "644");
-        assert_eq!(perms_to_octal("-rwxr-xr-x"), "755");
-        assert_eq!(perms_to_octal("drwxr-xr-x"), "755");
-        assert_eq!(perms_to_octal("-rw-------"), "600");
-        assert_eq!(perms_to_octal("-rwxrwxrwx"), "777");
-        assert_eq!(perms_to_octal("----------"), "000");
-        assert_eq!(perms_to_octal("lrwxr-xr-x"), "755");
+        assert_eq!(perms_to_octal("-rw-r--r--").as_deref(), Some("644"));
+        assert_eq!(perms_to_octal("-rwxr-xr-x").as_deref(), Some("755"));
+        assert_eq!(perms_to_octal("drwxr-xr-x").as_deref(), Some("755"));
+        assert_eq!(perms_to_octal("-rw-------").as_deref(), Some("600"));
+        assert_eq!(perms_to_octal("-rwxrwxrwx").as_deref(), Some("777"));
+        assert_eq!(perms_to_octal("----------").as_deref(), Some("000"));
+        assert_eq!(perms_to_octal("lrwxr-xr-x").as_deref(), Some("755"));
     }
 
     #[test]
     fn test_perms_to_octal_special_bits() {
         // setuid + 755 -> 4755
-        assert_eq!(perms_to_octal("-rwsr-xr-x"), "4755");
+        assert_eq!(perms_to_octal("-rwsr-xr-x").as_deref(), Some("4755"));
         // setuid without execute -> 4644
-        assert_eq!(perms_to_octal("-rwSr--r--"), "4644");
+        assert_eq!(perms_to_octal("-rwSr--r--").as_deref(), Some("4644"));
         // setgid + 755 -> 2755
-        assert_eq!(perms_to_octal("-rwxr-sr-x"), "2755");
+        assert_eq!(perms_to_octal("-rwxr-sr-x").as_deref(), Some("2755"));
         // sticky bit on /tmp-style dir -> 1777
-        assert_eq!(perms_to_octal("drwxrwxrwt"), "1777");
+        assert_eq!(perms_to_octal("drwxrwxrwt").as_deref(), Some("1777"));
         // setuid + setgid + sticky
-        assert_eq!(perms_to_octal("-rwsrwsrwt"), "7777");
+        assert_eq!(perms_to_octal("-rwsrwsrwt").as_deref(), Some("7777"));
     }
 
     #[test]
     fn test_perms_to_octal_garbage() {
-        assert_eq!(perms_to_octal(""), "");
-        assert_eq!(perms_to_octal("short"), "");
+        assert_eq!(perms_to_octal(""), None);
+        assert_eq!(perms_to_octal("short"), None);
     }
 
     #[test]
