@@ -121,7 +121,7 @@ pub fn classify_command(cmd: &str) -> Classification {
     let cmd_normalized = strip_golangci_global_opts(&cmd_normalized);
     let cmd_clean = cmd_normalized.as_str();
 
-    // Exclude cat/head/tail with redirect operators — these are writes, not reads (#315)
+    // Exclude cat/head/tail with redirect operators, these are writes, not reads (#315)
     if cmd_clean.starts_with("cat ")
         || cmd_clean.starts_with("head ")
         || cmd_clean.starts_with("tail ")
@@ -141,7 +141,7 @@ pub fn classify_command(cmd: &str) -> Classification {
         }
     }
 
-    // Fast check with RegexSet — take the last (most specific) match
+    // Fast check with RegexSet, take the last (most specific) match
     let matches: Vec<usize> = REGEX_SET.matches(cmd_clean).into_iter().collect();
     if let Some(&idx) = matches.last() {
         let rule = &RULES[idx];
@@ -222,7 +222,7 @@ fn extract_base_command(cmd: &str) -> &str {
     }
 }
 
-/// Quote-aware heredoc detection — `<<` inside quotes is not a heredoc.
+/// Quote-aware heredoc detection, `<<` inside quotes is not a heredoc.
 pub fn has_heredoc(cmd: &str) -> bool {
     tokenize(cmd)
         .iter()
@@ -437,7 +437,7 @@ lazy_static! {
     /// Matches a bash line-continuation: a backslash immediately
     /// followed by `\n` or `\r\n`, *plus* any horizontal whitespace on
     /// the line before AND after the break. This is what bash already
-    /// collapses to a single space before executing the command — rtk's
+    /// collapses to a single space before executing the command, rtk's
     /// hook matcher needs to do the same so commands authored across
     /// multiple lines still hit the rewrite rules. Consuming the
     /// trailing whitespace prevents double spaces in cases like
@@ -462,7 +462,7 @@ fn collapse_line_continuations(s: &str) -> std::borrow::Cow<'_, str> {
 pub fn rewrite_command(cmd: &str, excluded: &[String]) -> Option<String> {
     // Bash line continuations (`\<NL>`, `\<CRLF>`) and the leading
     // whitespace that follows are syntactically equivalent to a single
-    // space, but `cmd.trim()` does not unwrap them — so a leading
+    // space, but `cmd.trim()` does not unwrap them, so a leading
     // backslash-newline used to defeat the whole matcher. Normalize
     // first, then trim. See issue #1564.
     let normalized = collapse_line_continuations(cmd);
@@ -477,7 +477,7 @@ pub fn rewrite_command(cmd: &str, excluded: &[String]) -> Option<String> {
 
     let compiled = compile_exclude_patterns(excluded);
 
-    // Simple (non-compound) already-RTK command — return as-is.
+    // Simple (non-compound) already-RTK command, return as-is.
     // For compound commands that start with "rtk" (e.g. "rtk git add . && cargo test"),
     // fall through to rewrite_compound so the remaining segments get rewritten.
     let has_compound = trimmed.contains("&&")
@@ -698,7 +698,7 @@ fn rewrite_segment_inner(seg: &str, excluded: &[ExcludePattern], depth: usize) -
     // e.g. "git status 2>&1" → match "git status", re-append " 2>&1"
     let (cmd_part, redirect_suffix) = strip_trailing_redirects(trimmed);
 
-    // Already RTK — pass through unchanged
+    // Already RTK, pass through unchanged
     if cmd_part.starts_with("rtk ") || cmd_part == "rtk" {
         return Some(trimmed.to_string());
     }
@@ -743,7 +743,7 @@ fn rewrite_segment_inner(seg: &str, excluded: &[ExcludePattern], depth: usize) -
     // #508: warn on stderr so agents learn to stop overusing it
     if has_rtk_disabled_prefix(cmd_part) {
         eprintln!(
-            "[rtk] RTK_DISABLED=1 detected — skipping filter for this command. \
+            "[rtk] RTK_DISABLED=1 detected, skipping filter for this command. \
              Remove RTK_DISABLED=1 to restore token savings."
         );
         return None;
@@ -762,7 +762,7 @@ fn rewrite_segment_inner(seg: &str, excluded: &[ExcludePattern], depth: usize) -
     }
 
     // #196: gh with --json/--jq/--template produces structured output that
-    // rtk gh would corrupt — skip rewrite so the caller gets raw JSON.
+    // rtk gh would corrupt, skip rewrite so the caller gets raw JSON.
     if rule.rtk_cmd == "rtk gh" {
         let args_lower = cmd_clean.to_lowercase();
         if args_lower.contains("--json")
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn test_classify_cat_redirect_not_supported() {
-        // cat > file and cat >> file are writes, not reads — should not be classified as supported
+        // cat > file and cat >> file are writes, not reads, should not be classified as supported
         let write_commands = [
             "cat > /tmp/output.txt",
             "cat >> /tmp/output.txt",
@@ -1324,7 +1324,7 @@ mod tests {
 
     #[test]
     fn test_rewrite_cat_with_incompatible_flags_skipped() {
-        // cat flags with different semantics than rtk read — skip rewrite
+        // cat flags with different semantics than rtk read, skip rewrite
         assert_eq!(rewrite_command("cat -A file.cpp", &[]), None);
         assert_eq!(rewrite_command("cat -v file.txt", &[]), None);
         assert_eq!(rewrite_command("cat -e file.txt", &[]), None);
@@ -1335,7 +1335,7 @@ mod tests {
 
     #[test]
     fn test_rewrite_cat_with_compatible_flags() {
-        // cat -n (line numbers) maps to rtk read -n — allow rewrite
+        // cat -n (line numbers) maps to rtk read -n, allow rewrite
         assert_eq!(
             rewrite_command("cat -n file.txt", &[]),
             Some("rtk read -n file.txt".into())
@@ -1419,7 +1419,7 @@ mod tests {
 
     #[test]
     fn test_rewrite_find_pipe_skipped() {
-        // find in a pipe should NOT be rewritten — rtk find output format
+        // find in a pipe should NOT be rewritten, rtk find output format
         // is incompatible with pipe consumers like xargs (#439)
         assert_eq!(
             rewrite_command("find . -name '*.rs' | xargs grep 'fn run'", &[]),
@@ -1604,7 +1604,7 @@ mod tests {
 
     #[test]
     fn test_rewrite_redirect_plain_2_devnull() {
-        // 2>/dev/null has no `&`, never broken — non-regression
+        // 2>/dev/null has no `&`, never broken, non-regression
         assert_eq!(
             rewrite_command("git status 2>/dev/null", &[]),
             Some("rtk git status 2>/dev/null".into())
@@ -3491,7 +3491,7 @@ mod tests {
 
     #[test]
     fn test_rewrite_leading_backslash_crlf() {
-        // CRLF line ending — same shape, Windows shells / Git Bash.
+        // CRLF line ending, same shape, Windows shells / Git Bash.
         assert_eq!(
             rewrite_command("\\\r\ngit diff HEAD~1", &[]),
             Some("rtk git diff HEAD~1".into())
@@ -3511,7 +3511,7 @@ mod tests {
 
     #[test]
     fn test_rewrite_backslash_newline_with_indent() {
-        // Continuation followed by indentation — also collapsed.
+        // Continuation followed by indentation, also collapsed.
         assert_eq!(
             rewrite_command("git \\\n    diff HEAD~1", &[]),
             Some("rtk git diff HEAD~1".into())
