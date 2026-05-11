@@ -13,8 +13,8 @@ lazy_static! {
     /// stable anchor regardless of owner/group column width.
     ///
     /// Two orderings are accepted:
-    ///   * `Mon DD HH:MM` / `Mon DD  YYYY` — POSIX/`LC_TIME=C` and US locales.
-    ///   * `DD Mon HH:MM` / `DD Mon  YYYY` — en_GB, en_IN, and many other
+    ///   * `Mon DD HH:MM` / `Mon DD  YYYY`, POSIX/`LC_TIME=C` and US locales.
+    ///   * `DD Mon HH:MM` / `DD Mon  YYYY`, en_GB, en_IN, and many other
     ///     locales that BSD `ls` honors. Without this branch, `rtk ls`
     ///     parsed *zero* entries on those systems (issue #1566).
     static ref LS_DATE_RE: Regex = Regex::new(
@@ -127,7 +127,7 @@ fn human_size(bytes: u64) -> String {
 
 /// Parse a single `ls -la` line, returning `(file_type_char, size, name)`.
 ///
-/// Uses the date field as a stable anchor — the date format in `ls -la` is
+/// Uses the date field as a stable anchor, the date format in `ls -la` is
 /// always three tokens (`Mon DD HH:MM` or `Mon DD  YYYY`), so we locate it
 /// with a regex, then extract size (rightmost number before the date) and
 /// filename (everything after the date). This handles owner/group names that
