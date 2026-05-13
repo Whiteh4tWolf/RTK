@@ -5,6 +5,7 @@ mod discover;
 mod hooks;
 mod learn;
 mod parser;
+mod wrangler_cmd;
 
 // Re-export command modules for routing
 use cmds::cloud::{aws_cmd, container, curl_cmd, psql_cmd, wget_cmd};
@@ -762,6 +763,12 @@ enum Commands {
         #[command(subcommand)]
         command: HookCommands,
     },
+
+    /// Wrangler (Cloudflare Workers CLI) with compact output
+    Wrangler {
+        #[command(subcommand)]
+        command: WranglerCommands,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1103,6 +1110,31 @@ enum GoCommands {
         args: Vec<String>,
     },
     /// Passthrough: runs any unsupported go subcommand directly
+    #[command(external_subcommand)]
+    Other(Vec<OsString>),
+}
+
+#[derive(Debug, Subcommand)]
+enum WranglerCommands {
+    /// Deploy Workers with compact output (URL + size + version)
+    Deploy {
+        /// Additional wrangler deploy arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Pages deploy with compact output
+    Pages {
+        /// Additional wrangler pages arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Dev server (passthrough with inherited I/O)
+    Dev {
+        /// Additional wrangler dev arguments
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Passthrough: runs any unsupported wrangler subcommand directly
     #[command(external_subcommand)]
     Other(Vec<OsString>),
 }
@@ -2218,6 +2250,24 @@ fn run_cli() -> Result<i32> {
                     .with_context(|| format!("Failed to execute: {}", raw))?;
                 status.code().unwrap_or(1)
             }
+        }
+
+        Commands::Wrangler { command } => {
+            match command {
+                WranglerCommands::Deploy { args } => {
+                    wrangler_cmd::run_deploy(&args, cli.verbose)?;
+                }
+                WranglerCommands::Pages { args } => {
+                    wrangler_cmd::run_pages(&args, cli.verbose)?;
+                }
+                WranglerCommands::Dev { args } => {
+                    wrangler_cmd::run_dev(&args, cli.verbose)?;
+                }
+                WranglerCommands::Other(args) => {
+                    wrangler_cmd::run_passthrough(&args, cli.verbose)?;
+                }
+            }
+            0
         }
 
         Commands::Proxy { args } => {
