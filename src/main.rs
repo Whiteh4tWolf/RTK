@@ -8,6 +8,7 @@ mod parser;
 
 // Re-export command modules for routing
 use cmds::cloud::{aws_cmd, container, curl_cmd, psql_cmd, wget_cmd};
+use cmds::cpp::{cmake_cmd, codegraph_cmd, ctest_cmd, make_cmd, msbuild_cmd, remove_item};
 use cmds::dotnet::{binlog, dotnet_cmd, dotnet_format_report, dotnet_trx};
 use cmds::git::{diff_cmd, gh_cmd, git, glab_cmd, gt_cmd};
 use cmds::go::{go_cmd, golangci_cmd};
@@ -21,7 +22,7 @@ use cmds::ruby::{rake_cmd, rspec_cmd, rubocop_cmd};
 use cmds::rust::{cargo_cmd, runner};
 use cmds::system::{
     deps, env_cmd, find_cmd, format_cmd, grep_cmd, json_cmd, local_llm, log_cmd, ls, pipe_cmd,
-    read, summary, tree, wc_cmd,
+    patch, read, summary, tree, wc_cmd,
 };
 
 use anyhow::{Context, Result};
@@ -103,9 +104,37 @@ enum Commands {
         /// Keep only last N lines
         #[arg(long, conflicts_with = "max_lines")]
         tail_lines: Option<usize>,
+        /// Read only an inclusive line range (START:END, 1-based)
+        #[arg(long, conflicts_with_all = ["max_lines", "tail_lines"])]
+        lines: Option<String>,
         /// Show line numbers
         #[arg(short = 'n', long)]
         line_numbers: bool,
+        /// Input encoding for file decoding
+        #[arg(long, value_enum, default_value = "auto")]
+        encoding: core::text_encoding::TextEncoding,
+    },
+
+    /// Encoding-aware file patch helper (best-effort roundtrip)
+    Patch {
+        /// File to patch
+        #[arg(long)]
+        file: PathBuf,
+        /// Input/output encoding
+        #[arg(long, value_enum, default_value = "auto")]
+        encoding: core::text_encoding::TextEncoding,
+        /// Replace exactly one match by default
+        #[arg(long = "replace")]
+        old: String,
+        /// Replacement string
+        #[arg(long = "with")]
+        new: String,
+        /// Replace all matches
+        #[arg(long)]
+        all: bool,
+        /// Write `<file>.bak` before patching
+        #[arg(long)]
+        backup: bool,
     },
 
     /// Generate 2-line technical summary (heuristic-based)
@@ -299,6 +328,7 @@ enum Commands {
     },
 
     /// Compact grep - strips whitespace, truncates, groups by file
+    #[command(alias = "fgrep")]
     Grep {
         /// Pattern to search
         pattern: String,
@@ -320,6 +350,12 @@ enum Commands {
         /// Show line numbers (always on, accepted for grep/rg compatibility)
         #[arg(short = 'n', long)]
         line_numbers: bool,
+        /// Treat pattern as a literal string (fixed)
+        #[arg(long, conflicts_with = "regex")]
+        fixed: bool,
+        /// Treat pattern as a regular expression
+        #[arg(long, conflicts_with = "fixed")]
+        regex: bool,
         /// Extra ripgrep arguments (e.g., -i, -A 3, -w, --glob)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -761,6 +797,100 @@ enum Commands {
     Hook {
         #[command(subcommand)]
         command: HookCommands,
+    },
+
+    /// CMake build / configure with compact diagnostics
+    Cmake {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// CTest with failure-only output
+    Ctest {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// make with errors-only output
+    Make {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// ninja with errors-only output
+    Ninja {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// MSBuild with MSVC compile/link diagnostics only
+    Msbuild {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// codegraph CLI with compact summaries
+    Codegraph {
+        #[command(subcommand)]
+        command: CodegraphCommands,
+    },
+
+    /// PowerShell Remove-Item wrapper (compact ok / error output)
+    #[command(name = "remove-item")]
+    RemoveItem {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CodegraphCommands {
+    /// Index a repository (per-file progress stripped)
+    Index {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Update an existing index (changed files only)
+    Update {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Repository statistics (decorative noise stripped)
+    Stats {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Find a symbol by name (truncated to 20 results)
+    #[command(name = "find-symbol")]
+    FindSymbol {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Semantic search (truncated to 20 results)
+    Search {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Find callers of a symbol (truncated to 20 results)
+    Callers {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Find callees of a symbol (truncated to 20 results)
+    Callees {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Impact analysis (truncated to 20 results)
+    Impact {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Affected tests — output passed through unchanged for CI consumers
+    #[command(name = "affected-tests")]
+    AffectedTests {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 }
 
@@ -1339,6 +1469,25 @@ fn validate_pnpm_filters(filters: &[String], command: &PnpmCommands) -> Option<S
     }
 }
 
+fn parse_line_range(spec: &str) -> std::result::Result<(usize, usize), String> {
+    let (start_s, end_s) = spec
+        .split_once(':')
+        .ok_or_else(|| "expected START:END".to_string())?;
+    let start: usize = start_s
+        .parse()
+        .map_err(|_| "START must be a positive integer".to_string())?;
+    let end: usize = end_s
+        .parse()
+        .map_err(|_| "END must be a positive integer".to_string())?;
+    if start == 0 || end == 0 {
+        return Err("START and END must be >= 1".to_string());
+    }
+    if end < start {
+        return Err("END must be >= START".to_string());
+    }
+    Ok((start, end))
+}
+
 fn main() {
     let code = match run_cli() {
         Ok(code) => code,
@@ -1409,10 +1558,23 @@ fn run_cli() -> Result<i32> {
             level,
             max_lines,
             tail_lines,
+            lines,
             line_numbers,
+            encoding,
         } => {
             let mut had_error = false;
             let mut stdin_seen = false;
+            let line_range = match lines.as_deref() {
+                None => Ok(None),
+                Some(spec) => parse_line_range(spec).map(Some),
+            };
+            let line_range = match line_range {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("rtk read: invalid --lines '{}': {}", lines.unwrap_or_default(), e);
+                    return Ok(2);
+                }
+            };
             for file in &files {
                 let result = if file == Path::new("-") {
                     if stdin_seen {
@@ -1420,14 +1582,24 @@ fn run_cli() -> Result<i32> {
                         continue;
                     }
                     stdin_seen = true;
-                    read::run_stdin(level, max_lines, tail_lines, line_numbers, cli.verbose)
+                    read::run_stdin(
+                        level,
+                        max_lines,
+                        tail_lines,
+                        line_range,
+                        line_numbers,
+                        encoding,
+                        cli.verbose,
+                    )
                 } else {
                     read::run(
                         file,
                         level,
                         max_lines,
                         tail_lines,
+                        line_range,
                         line_numbers,
+                        encoding,
                         cli.verbose,
                     )
                 };
@@ -1442,6 +1614,25 @@ fn run_cli() -> Result<i32> {
                 0
             }
         }
+
+        Commands::Patch {
+            file,
+            encoding,
+            old,
+            new,
+            all,
+            backup,
+        } => patch::run(
+            patch::PatchArgs {
+                file: &file,
+                encoding,
+                old: &old,
+                new: &new,
+                all,
+                backup,
+            },
+            cli.verbose,
+        )?,
 
         Commands::Smart {
             file,
@@ -1765,17 +1956,25 @@ fn run_cli() -> Result<i32> {
             context_only,
             file_type,
             line_numbers: _, // no-op: line numbers always enabled in grep_cmd::run
+            fixed,
+            regex,
             extra_args,
-        } => grep_cmd::run(
-            &pattern,
-            &path,
-            max_len,
-            max,
-            context_only,
-            file_type.as_deref(),
-            &extra_args,
-            cli.verbose,
-        )?,
+        } => {
+            // Default to fixed/literal search for agent safety; --regex opts into regex mode.
+            // --fixed is accepted as an explicit/no-op compatibility flag.
+            let fixed_mode = fixed || !regex;
+            grep_cmd::run(
+                &pattern,
+                &path,
+                max_len,
+                max,
+                context_only,
+                file_type.as_deref(),
+                fixed_mode,
+                &extra_args,
+                cli.verbose,
+            )?
+        }
 
         Commands::Init {
             global,
@@ -2191,6 +2390,42 @@ fn run_cli() -> Result<i32> {
             0
         }
 
+        Commands::Cmake { args } => cmake_cmd::run(&args, cli.verbose)?,
+
+        Commands::Ctest { args } => ctest_cmd::run(&args, cli.verbose)?,
+
+        Commands::Make { args } => make_cmd::run_make(&args, cli.verbose)?,
+
+        Commands::Ninja { args } => make_cmd::run_ninja(&args, cli.verbose)?,
+
+        Commands::Msbuild { args } => msbuild_cmd::run(&args, cli.verbose)?,
+
+        Commands::Codegraph { command } => match command {
+            CodegraphCommands::Index { args } => codegraph_cmd::run_index(&args, cli.verbose)?,
+            CodegraphCommands::Update { args } => codegraph_cmd::run_update(&args, cli.verbose)?,
+            CodegraphCommands::Stats { args } => codegraph_cmd::run_stats(&args, cli.verbose)?,
+            CodegraphCommands::FindSymbol { args } => {
+                codegraph_cmd::run_search_like("find-symbol", &args, cli.verbose)?
+            }
+            CodegraphCommands::Search { args } => {
+                codegraph_cmd::run_search_like("search", &args, cli.verbose)?
+            }
+            CodegraphCommands::Callers { args } => {
+                codegraph_cmd::run_search_like("callers", &args, cli.verbose)?
+            }
+            CodegraphCommands::Callees { args } => {
+                codegraph_cmd::run_search_like("callees", &args, cli.verbose)?
+            }
+            CodegraphCommands::Impact { args } => {
+                codegraph_cmd::run_search_like("impact", &args, cli.verbose)?
+            }
+            CodegraphCommands::AffectedTests { args } => {
+                codegraph_cmd::run_affected_tests(&args, cli.verbose)?
+            }
+        },
+
+        Commands::RemoveItem { args } => remove_item::run(&args, cli.verbose)?,
+
         Commands::Pipe {
             filter,
             passthrough,
@@ -2445,6 +2680,7 @@ fn is_operational_command(cmd: &Commands) -> bool {
         Commands::Ls { .. }
             | Commands::Tree { .. }
             | Commands::Read { .. }
+            | Commands::Patch { .. }
             | Commands::Smart { .. }
             | Commands::Git { .. }
             | Commands::Gh { .. }
@@ -2484,6 +2720,13 @@ fn is_operational_command(cmd: &Commands) -> bool {
             | Commands::Go { .. }
             | Commands::GolangciLint { .. }
             | Commands::Gt { .. }
+            | Commands::Cmake { .. }
+            | Commands::Ctest { .. }
+            | Commands::Make { .. }
+            | Commands::Ninja { .. }
+            | Commands::Msbuild { .. }
+            | Commands::Codegraph { .. }
+            | Commands::RemoveItem { .. }
     )
 }
 
