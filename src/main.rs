@@ -11,6 +11,7 @@ use cmds::cloud::{aws_cmd, container, curl_cmd, psql_cmd, wget_cmd};
 use cmds::dotnet::{binlog, dotnet_cmd, dotnet_format_report, dotnet_trx};
 use cmds::git::{diff_cmd, gh_cmd, git, glab_cmd, gt_cmd};
 use cmds::go::{go_cmd, golangci_cmd};
+use cmds::java::mvn_cmd;
 use cmds::js::{
     lint_cmd, next_cmd, npm_cmd, playwright_cmd, pnpm_cmd, prettier_cmd, prisma_cmd, tsc_cmd,
     vitest_cmd,
@@ -713,6 +714,18 @@ enum Commands {
         command: GoCommands,
     },
 
+    /// Maven commands with compact output
+    Mvn {
+        #[command(subcommand)]
+        command: MvnCommands,
+    },
+
+    /// Maven Daemon (mvnd) commands with compact output — same filters as `rtk mvn`
+    Mvnd {
+        #[command(subcommand)]
+        command: MvnCommands,
+    },
+
     /// Graphite (gt) stacked PR commands with compact output
     Gt {
         #[command(subcommand)]
@@ -1107,6 +1120,45 @@ enum GoCommands {
     Other(Vec<OsString>),
 }
 
+#[derive(Debug, Subcommand)]
+enum MvnCommands {
+    /// Run tests with compact output (state machine parser, 99%+ token reduction)
+    Test {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run `mvn verify` — same filter as `test` plus failsafe-reports XML enrichment
+    Verify {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run `mvn clean` — collapse to one-line summary (what was deleted + time)
+    Clean {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Compile with compact output (strip [INFO] noise, keep errors and summary)
+    Compile {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run `mvn checkstyle:check` with grouped violations and stripped boilerplate
+    #[command(name = "checkstyle:check", alias = "checkstyle")]
+    Checkstyle {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Dependency tree with compact output (strip duplicates and boilerplate)
+    #[command(name = "dependency:tree")]
+    DepTree {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Passthrough: runs any unsupported mvn subcommand directly
+    #[command(external_subcommand)]
+    Other(Vec<OsString>),
+}
+
 /// RTK-only subcommands that should never fall back to raw execution.
 /// If Clap fails to parse these, show the Clap error directly.
 const RTK_META_COMMANDS: &[&str] = &[
@@ -1336,6 +1388,22 @@ fn validate_pnpm_filters(filters: &[String], command: &PnpmCommands) -> Option<S
             None
         }
         _ => None,
+    }
+}
+
+/// Dispatch a parsed `MvnCommands` variant to the appropriate filter in
+/// `mvn_cmd`, forwarding the selected binary (`mvn` or `mvnd`). Both
+/// top-level `Commands::Mvn` and `Commands::Mvnd` route through here so the
+/// two share filter logic while keeping metrics separate.
+fn dispatch_mvn(binary: mvn_cmd::MvnBinary, command: MvnCommands, verbose: u8) -> Result<i32> {
+    match command {
+        MvnCommands::Test { args } => mvn_cmd::run_test(binary, &args, verbose),
+        MvnCommands::Verify { args } => mvn_cmd::run_verify(binary, &args, verbose),
+        MvnCommands::Clean { args } => mvn_cmd::run_clean(binary, &args, verbose),
+        MvnCommands::Compile { args } => mvn_cmd::run_compile(binary, &args, verbose),
+        MvnCommands::Checkstyle { args } => mvn_cmd::run_checkstyle(binary, &args, verbose),
+        MvnCommands::DepTree { args } => mvn_cmd::run_dep_tree(binary, &args, verbose),
+        MvnCommands::Other(args) => mvn_cmd::run_other(binary, &args, verbose),
     }
 }
 
@@ -2130,6 +2198,9 @@ fn run_cli() -> Result<i32> {
             GoCommands::Other(args) => go_cmd::run_other(&args, cli.verbose)?,
         },
 
+        Commands::Mvn { command } => dispatch_mvn(mvn_cmd::MvnBinary::Mvn, command, cli.verbose)?,
+        Commands::Mvnd { command } => dispatch_mvn(mvn_cmd::MvnBinary::Mvnd, command, cli.verbose)?,
+
         Commands::Gt { command } => match command {
             GtCommands::Log { args } => gt_cmd::run_log(&args, cli.verbose)?,
             GtCommands::Submit { args } => gt_cmd::run_submit(&args, cli.verbose)?,
@@ -2482,6 +2553,8 @@ fn is_operational_command(cmd: &Commands) -> bool {
             | Commands::Rspec { .. }
             | Commands::Pip { .. }
             | Commands::Go { .. }
+            | Commands::Mvn { .. }
+            | Commands::Mvnd { .. }
             | Commands::GolangciLint { .. }
             | Commands::Gt { .. }
     )
